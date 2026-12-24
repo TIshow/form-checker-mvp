@@ -1,6 +1,6 @@
 # ゴルフ補正の不採用と、2D入力・奥行き・床表示の追加診断
 
-Status: Color fix verified by re-inference（トップは直った。フィニッシュの遮蔽と足は別問題）
+Status: Closed（記録）
 日付: 2026-09-21
 
 ## 判断

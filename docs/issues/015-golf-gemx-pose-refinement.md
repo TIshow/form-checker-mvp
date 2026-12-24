@@ -1,6 +1,6 @@
 # ゴルフのGEM-X精度：同一フレーム診断と改善実験
 
-Status: Rejected experiment（公式経路統一は維持。再投影補正は不採用。[追加診断016](016-golf-refinement-rejection.md)）
+Status: Closed（不採用。記録）
 調査日: 2026-09-21。モデル再推論・再学習は未実施。
 
 ## 結論

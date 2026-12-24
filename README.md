@@ -1,12 +1,19 @@
-# 🎾 Tennis Form Analyzer
+# Form Analyzer
 
-動画から自分のテニスフォームを**3Dで正確に定量化**し、
-プロと比較して**「どこをどう直すか」を学びとして返す**ことを目指すプロジェクト。
+スマホで撮った動画から身体の動きを**3Dで測り**、前回と比べ、
+**「どこをどう直すか」を根拠付きで返す**ツール。
 
-> 動画を撮って「なんか崩れてたね」で終わらせるのではなく、
-> データに裏付けられた、行動に移せるフィードバックを返す。
+**現在の目標: ゴルフのコーチがレッスンで使える MVP。**
+撮る → 測る → 前回と比べる → 生徒に渡すレポートになる、までを作る。
+方針・段階・優先順位の正本は **[issue 021](docs/issues/021-mvp-direction.md)**。
 
-**現在の状態: 2D実装を破棄し、3Dベースでゼロから再設計中。**
+| 層 | 担当 |
+|---|---|
+| 測る | GVHMR（顧客に見せる条件が揃うまでは SAM 3D Body） |
+| 意味づけ | `domains/` の局面・指標・根拠表 |
+| 説明 | LLM（`analysis/coach.py`）。測定と判定はさせない |
+
+テニスから始まり、野球・オペラ・ゴルフに広げた。ゴルフ以外は残したまま凍結している。
 
 ---
 
@@ -28,21 +35,7 @@
 
 ---
 
-## アプローチ
-
-```
-動画
- └─▶ ① 3D人体復元 (GVHMR / world-grounded SMPL)
-     └─▶ ② バイオメカ算出 (3D重心・関節角・体重移動)
-         └─▶ ③ 動作の意味づけ (フェーズ分割・キネティックチェーン・打点検出)
-             └─▶ ④ プロとDTWで整列比較 → 行動可能なフィードバック
-```
-
-詳細な設計方針・技術選定・ロードマップは **[REDESIGN.md](REDESIGN.md)** を参照。
-
----
-
-## 現在の進捗
+## これまでに確かめたこと（テニス）
 
 ### ✅ P0: 技術検証クリア（2026-07-19）
 
@@ -65,7 +58,7 @@
 
 計測値から改善点を言葉で返す層を実装した（[analysis/](analysis/)）。
 
-**プロとの比較はしない。** プロ同士でもフォームは大きく異なり、差は必ずしも
+**「プロと違うから直せ」とは言わない。** プロ同士でもフォームは大きく異なり、差は必ずしも
 欠点ではないし、体格が違えば真似できない。代わりに誰にでも当てはまる
 力学的原理（キネティックチェーンの順序、打点タイミング）で判定する。
 参照動画も権利処理も不要で、かつ最も価値の高い指摘が得られる。
@@ -110,12 +103,7 @@ python tools/camera_motion.py X.mp4        # 静止なら 0.0%/秒 前後
 
 ### 次の課題
 
-1. **120fpsで再撮影** — キネティックチェーンを評価可能にする
-2. **複数サーブでの再現性確認** — 1本では偶然の可能性が残る
-3. **サーブ区間の自動切り出し** — 1クリップに他の動作が混在する
-4. **人物追跡の頑健化** — 背景に別プレイヤーがいると追跡が移る可能性
-5. **コート座標の定義** — 水平軸がコートのどちら向きか未定義で踏み込みを評価できない
-6. **P1: パイプライン化** — 現在は手作業。サーバーレスGPUバックエンドの土台
+[issue 021](docs/issues/021-mvp-direction.md) の段階表を参照。
 
 ---
 
@@ -126,8 +114,8 @@ REDESIGN.md    設計方針・技術選定・ロードマップ
 backend/       3D復元を Modal のサーバーレスGPUで実行。4系統が並行して動く
   reconstruct_sam3d.py SAM 3D Body + MHR — 出荷用。商用可。人に見せる結果はこれ
   reconstruct.py       GVHMR  — 基準。商用は登録・SMPL・YOLOv8 の対応後（issue 009）
-  reconstruct_gemx.py  GEM-X  — 評価記録。SAM 3D Body のイメージ・重みの供給元
-  reconstruct_tram.py  TRAM   — 評価記録
+  reconstruct_gemx.py  GEM-X  — 削除予定（issue 021 段階 1）
+  reconstruct_tram.py  TRAM   — 削除予定（同上）
 videos/        元動画の置き場（中身は git に入らない）。解析前の確認手順はここの README
 core/          競技に依存しない計測（純numpy / GPU不要）
   skeleton.py    SMPL 24関節の定義・体節質量比
@@ -140,13 +128,14 @@ domains/       競技ごとの局面・指標・判定
   golf_swing.py     ゴルフ       — 指標のみ（判定は出典待ち）
   baseball_pitch.py 野球 投球    — 指標のみ。実映像で局面検出を確認済み（連鎖判定は240fps以上）
   baseball_swing.py 野球 打撃    — 指標のみ。接地・インパクト（手の最速で代用）
-  opera_posture.py  オペラ 姿勢  — 指標のみ（音声側が未実装）
+  opera_posture.py  オペラ 姿勢  — 指標のみ。声は core/audio.py
+  *_evidence.py     根拠表（ゴルフ・オペラ）。LLM に渡す唯一の文献
 analysis/      アプリ層。core と domains をつなぐ薄い層 + CLI
 web/           ブラウザで見る（配信は web/devserver.py）
   clip.html      1本を見る — 元動画と3D骨格を同期表示。競技を問わない。人に見せる画面
   index.html     単体解析 — 動画を投げて結果を見る（GVHMR の Web API）
   compare.html   二画面   — 2本の動画を見比べる（自分 vs お手本）
-  models.html    三画面   — 1本を複数の復元手法で見比べる（報告用）
+  models.html    三画面   — 削除予定（同上）
   session.html   多数本   — 1回の練習をまとめて見る（ばらつき・時系列）
   skeleton.js    3D骨格の表示。compare/models が共有
   avatar.js      VRMへのリターゲット
@@ -158,18 +147,20 @@ tools/         補助スクリプト
   find_serves.py   長い動画からサーブ区間を見つけ、1本ずつ切り出す
   make_clip.py     clip.html 用のデータ生成（元動画も縮小して同梱）
   make_compare.py  compare.html 用のデータ生成
-  make_models.py   models.html 用のデータ生成
+  make_models.py   削除予定（同上）
   make_session.py  多数本をまとめて集計（ばらつき・結果との関係）
-  compare_backends.py 復元手法を同じ物差しで比べる
+  compare_backends.py 削除予定（同上）
+  golf_step_report.py ゴルフの復元結果を、変更の前後で同じ物差しで並べる
+  coach.py         計測値と根拠表から、LLM に助言を書かせる
 ```
 
-復元手法が4系統あるのは、**GVHMR が非商用ライセンス**だったため（2026-12 に条件付きで商用可になった）。
-商用可能な代替を3つ評価し、**SAM 3D Body + MHR が GVHMR とほぼ一致した**
-（[issue 009](docs/issues/009-licensing-for-productization.md)）。
+GVHMR が非商用だった間に代替を3つ評価した。2026-12 に条件付きで商用可になったので、
+**GVHMR を本命に戻し、比較用の GEM-X・TRAM は片付ける**（[issue 021](docs/issues/021-mvp-direction.md)）。
+SAM 3D Body は、GVHMR を顧客に見せる条件が揃うまでのつなぎとして残す。
 
 ```
-出荷   SAM 3D Body + MHR   商用可。デモ・納品・比較画面はすべてこれ
-基準   GVHMR               登録・SMPL・YOLOv8 の対応が済むまで検証用。成果物に混ぜない
+本命    GVHMR               登録・SMPL・YOLOv8 の対応が済むまで人に見せない（issue 009）
+つなぎ  SAM 3D Body + MHR   商用可。それまで人に見せる結果はこれで作る
 ```
 
 3D復元は GPU が要るため Modal 上で実行して**24関節**を返し、その関節から

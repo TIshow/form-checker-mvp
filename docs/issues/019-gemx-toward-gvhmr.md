@@ -1,6 +1,6 @@
 # GEM-X を GVHMR の水準に近づける
 
-Status: Proposed
+Status: Won't do（2026-12-24。GVHMR 自体が条件付きで商用可になり、近づける必要が無くなった。[021](021-mvp-direction.md)）
 作成: 2026-09-21
 
 ## 何を目指すか

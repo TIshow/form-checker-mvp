@@ -1,6 +1,6 @@
 # ゴルフの SAM 3D Body 前傾差：保存データによる診断と修正順
 
-Status: Diagnosis / Proposal（2026-09-20。推定器・製品コードの修正は未実施）
+Status: Closed（記録）
 
 ## 結論
 

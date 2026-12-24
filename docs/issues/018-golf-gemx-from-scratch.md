@@ -1,6 +1,6 @@
 # ゴルフ × GEM-X を 0 から積み上げる（上流に手を入れない）
 
-Status: Step 2 削除（素の GEM-X より悪化。土台は Step 1 のまま）
+Status: Closed（2026-12-24。GEM-X をやめ GVHMR に一本化。[021](021-mvp-direction.md)）
 作成: 2026-09-21
 
 ## なぜリセットするか
