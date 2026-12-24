@@ -146,6 +146,15 @@ python web/devserver.py   # → http://127.0.0.1:8123/clip.html
 
 測れなかった指標は **「測定できません」** と出る（NaN を 0 にしない）。
 
+ストロークは、切り出した1本ごとに `--contact`（`strokes.json` の `contact_in_clip`）と `--view` を付ける。
+付けないと、打点の印が数コマずれ、その向きでは当てにならない腕の数字も並ぶ。
+
+```bash
+python tools/make_clip.py --name stroke_fore --domain tennis_forehand --view behind --fps 30 --contact 1.23 \
+    --joints lessons/s01/2026-12-24/recon/02_forehand-xxxx/s3_joints.npy --video clips/1224/02_forehand.mp4
+# → http://127.0.0.1:8123/clip.html?clip=stroke_fore
+```
+
 複数のデモを並存させるときは `--name`。`web/data/<name>/` に出て、
 `clip.html?clip=<name>` で開く。
 

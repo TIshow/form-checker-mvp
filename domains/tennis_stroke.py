@@ -96,7 +96,8 @@ class TennisStroke(NotImplementedDomain):
     unreliable_by_view = {
         "side": ("contact_apart_cm", "lean_to_ball_deg"),
         "front": ("contact_ahead_cm", "lean_forward_deg"),
-        "behind": ("contact_ahead_cm", "lean_forward_deg", "contact_apart_cm", "contact_height_cm", "elbow_at_contact_deg"),
+        "behind": ("contact_ahead_cm", "lean_forward_deg", "contact_apart_cm", "contact_height_cm", "elbow_at_contact_deg",
+                   "hand_speed_mps"),
     }
     plot_phases = ("takeback", "contact")
     views = {"side": "横", "front": "前（ネット側）", "behind": "後ろ"}

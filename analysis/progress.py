@@ -71,12 +71,16 @@ def smallest_p(na: int, nb: int) -> float:
     return (2 if na == nb else 1) / math.comb(na + nb, na)
 
 
-def progress_metrics(domain: str, view: str | None, method: str | None = None) -> list[str]:
-    """比べる指標。撮る向きや復元の手法のせいで測れない量は外す。"""
+def unreliable(domain: str, view: str | None, method: str | None) -> set[str]:
+    """撮る向きか復元の手法のせいで、計算はできても当てにならない指標。人に見せない。"""
     d = domains.get(domain)
-    keys = getattr(d, "progress_metrics", None) or d.headline
-    skip = (*getattr(d, "unreliable_by_view", {}).get(view, ()), *getattr(d, "unreliable_by_method", {}).get(method, ()))
-    return [k for k in keys if k not in skip]
+    return {*getattr(d, "unreliable_by_view", {}).get(view, ()), *getattr(d, "unreliable_by_method", {}).get(method, ())}
+
+
+def progress_metrics(domain: str, view: str | None, method: str | None = None) -> list[str]:
+    """比べる指標。"""
+    d, skip = domains.get(domain), unreliable(domain, view, method)
+    return [k for k in getattr(d, "progress_metrics", None) or d.headline if k not in skip]
 
 
 def comparable(before: dict, after: dict) -> list[str]:

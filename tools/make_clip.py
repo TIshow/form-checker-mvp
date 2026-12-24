@@ -38,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import analysis  # noqa: E402
 import domains  # noqa: E402
+from analysis import progress  # noqa: E402
 
 #: 局面の色。表示側の THREE と合わせる（0xRRGGBB）
 PHASE_COLORS = [0xF59E0B, 0xEF4444, 0x22C55E, 0x3B82F6, 0xA855F7]
@@ -88,7 +89,11 @@ def _check_image_x(joints_path: Path, J: np.ndarray) -> None:
 
     表示側は「被写体はカメラの +Z 側（OpenCV）」を前提に視点を置いている。
     一度この向きを取り違えて左右逆のデモを作った。箱（画像座標）があれば
-    骨盤 x の増減と箱中心の増減の相関で機械的に確かめられる。
+    機械的に確かめられる。
+
+    箱の中心は、腕を広げただけでも動く。だから骨盤ではなく、**全関節を画像に写した幅の中心**と
+    比べる。骨盤で比べていたときは、その場で打つバックハンドを「左右が逆」と誤って止めた
+    （相関 −0.11。この方法なら +0.89。実際の18本で +0.76〜+1.00、鏡像にすると同じ大きさの負）。
     """
     bp = joints_path.with_name(joints_path.name.replace("joints", "boxes"))
     if not bp.exists():
@@ -96,10 +101,12 @@ def _check_image_x(joints_path: Path, J: np.ndarray) -> None:
     boxes = np.load(bp)
     n = min(len(boxes), len(J))
     cx = (boxes[:n, 0] + boxes[:n, 2]) / 2
-    px = J[:n, 0, 0]
-    if cx.std() < 1.0 or px.std() < 1e-3:
-        return                                   # ほぼ動いていない。判定不能
-    r = float(np.corrcoef(cx, px)[0, 1])
+    u = J[:n, :, 0] / J[:n, :, 2]
+    mid = (u.min(axis=1) + u.max(axis=1)) / 2
+    r = float(np.corrcoef(cx, mid)[0, 1]) if cx.std() >= 1.0 and mid.std() >= 1e-3 else 0.0
+    if abs(r) < 0.5:
+        print("   向きの検算: 動きが小さく、左右が映像と合うかを判定できません。目で確かめてください")
+        return
     if r < 0:
         raise SystemExit(
             f"生座標の x と画像の x が逆向きです（相関 {r:+.2f}）。"
@@ -113,7 +120,8 @@ def build(joints_path: str, fps: float, domain: str, label: str,
           smooth_to_fps: float | None = None, coords: str | None = None,
           end: float | None = None, level_from: str | None = None,
           anchor: bool | None = None, renders: list[str] | None = None,
-          audio: bool | None = None, f0_range: str | None = None) -> dict:
+          audio: bool | None = None, f0_range: str | None = None,
+          contact: float | None = None, view: str | None = None) -> dict:
     J = np.load(joints_path)
     if end is not None:
         # 解析に使う範囲を末尾で切る（動画は切らない）。関節のフレーム i は
@@ -129,7 +137,8 @@ def build(joints_path: str, fps: float, domain: str, label: str,
     # 既定で接地足を固定する（core/anchor.py）: カメラ空間の復元（s3_）は並進が
     # ゆらぎ、体が床を滑って見える。
     use_anchor = is_camera if anchor is None else anchor
-    res = analysis.analyze_json(J, fps, domain, smooth_to_fps, level_window, use_anchor)
+    known = None if contact is None else {"contact": contact - start}     # 動画の秒 → 関節の秒
+    res = analysis.analyze_json(J, fps, domain, smooth_to_fps, level_window, use_anchor, known)
     res["anchored"] = bool(use_anchor)
     m = res["metrics"]
     ph = m.get("phases", {})
@@ -159,6 +168,7 @@ def build(joints_path: str, fps: float, domain: str, label: str,
          "note": d.metric_labels.get(k, (k, "", 2, ""))[3],
          "value": m.get(k)}
         for k in d.headline
+        if view is None or k not in progress.unreliable(domain, view, "SAM 3D Body" if is_camera else "GVHMR")
     ]
     res["phase_list"] = [
         {"key": k, "label": d.phase_labels.get(k, k), "frame": int(v),
@@ -244,6 +254,11 @@ def main() -> None:
     ap.add_argument("--level-from", default=None, metavar="開始:終了",
                     help="この区間（動画の秒）で直立している前提で水平を取る。"
                          "スマホ撮影のカメラの傾き（10〜15°）を較正する")
+    ap.add_argument("--contact", type=float, default=None, metavar="秒",
+                    help="打球音などで分かっている打点の時刻（動画の秒）。ストロークでは strokes.json の "
+                         "contact_in_clip を渡す。無いと手の最速で代用し、数コマずれる")
+    ap.add_argument("--view", default=None,
+                    help="撮る向き（tools/lesson.py と同じ名前）。付けると、その向きと手法では当てにならない数字を出さない")
     ap.add_argument("--render", action="append", metavar="ラベル=動画",
                     help="手法が描いたレンダ動画を同梱して同期表示する（複数可）")
     ap.add_argument("--anchor", dest="anchor", action="store_true", default=None,
@@ -270,10 +285,13 @@ def main() -> None:
     out = Path(args.out) if args.out else (
         Path("web/data") / args.name / "clip.json" if args.name else Path("web/data/clip.json"))
     d = domains.get(args.domain)
+    if args.view and args.view not in d.views:
+        ap.error(f"--view は次から選んでください: {', '.join(d.views)}")
     res = build(args.joints, args.fps, args.domain,
                 args.label or d.label, args.video, out, args.max_width,
                 args.playback_fps, args.start, args.smooth_to_fps, args.coords, args.end,
-                args.level_from, args.anchor, args.render, args.audio, args.f0_range)
+                args.level_from, args.anchor, args.render, args.audio, args.f0_range,
+                args.contact, args.view)
 
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(sanitize(res), ensure_ascii=False, allow_nan=False),

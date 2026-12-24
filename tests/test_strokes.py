@@ -243,3 +243,40 @@ def test_a_long_rally_is_sampled_evenly():
     assert [c["no"] for c in lesson.pick(many, set(), 5)] == [1, 6, 11, 15, 20]
     with pytest.raises(SystemExit, match="99"):
         lesson.pick(many, {99}, 5)
+
+
+# -- 3Dで回して見る画面（tools/make_clip.py） -----------------------------------
+@pytest.fixture
+def stood_still(tmp_path):
+    """その場で打つ1本。(関節列のパス, 鏡像の関節列のパス, 正解)。人物の箱は手足の先まで囲む。"""
+    J, T = synth_stroke("backhand", camera="behind")
+    J = J + [0, 0, 6 - J[..., 2].mean()]
+    u = J[..., 0] / J[..., 2] * 1200 + 960
+    boxes = np.stack([u.min(1), u.min(1), u.max(1), u.max(1)], 1)
+    paths = []
+    for name, sign in (("ok", 1), ("mirrored", -1)):
+        d = tmp_path / name
+        d.mkdir()
+        np.save(d / "s3_joints.npy", J * [sign, 1, 1])
+        np.save(d / "s3_boxes.npy", boxes)
+        paths.append(d / "s3_joints.npy")
+    return (*paths, T)
+
+
+def test_the_3d_page_marks_the_contact_heard_in_the_sound(stood_still, tmp_path):
+    from tools import make_clip
+    ok, _, T = stood_still
+    res = make_clip.build(str(ok), 60.0, "tennis_backhand", "x", None, tmp_path / "clip.json", contact=T["contact"], view="behind")
+    assert res["metrics"]["phases"]["contact"] == round(T["contact"] * 60)
+    shown = {h["key"] for h in res["headline"]}         # 後ろから見えない腕の数字は、この画面でも出さない
+    assert "knee_min_deg" in shown and not shown & P.unreliable("tennis_backhand", "behind", "SAM 3D Body")
+
+
+def test_a_mirrored_body_is_caught_even_when_the_player_stands_still(stood_still, tmp_path):
+    """腕の振りで箱が動いても「左右が逆」と誤って止めず、本当に逆のときは止めること。"""
+    from tools import make_clip
+    ok, mirrored, _ = stood_still
+    build = lambda p: make_clip.build(str(p), 60.0, "tennis_backhand", "x", None, tmp_path / "clip.json")
+    build(ok)
+    with pytest.raises(SystemExit, match="逆向き"):
+        build(mirrored)
