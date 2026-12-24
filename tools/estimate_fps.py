@@ -33,6 +33,7 @@
 
 from __future__ import annotations
 
+import argparse
 import sys
 from pathlib import Path
 
@@ -128,10 +129,9 @@ def estimate(joints: np.ndarray, max_rms: float = MAX_RMS_M) -> dict:
 
 
 def main() -> None:
-    if len(sys.argv) < 2:
-        print(__doc__)
-        sys.exit(1)
-    for path in sys.argv[1:]:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("joints", nargs="+", metavar="関節列.npy")
+    for path in ap.parse_args().joints:
         joints = np.load(path)
         r = estimate(joints)
         print(f"\n{path}  ({joints.shape[0]} フレーム)")

@@ -9,10 +9,11 @@ fps を取り違えると、時間に関わる指標（伸び上がり秒数・�
 
 注意: ここで出るのは**コンテナ上の再生フレームレート**。スローモーションとして
 引き伸ばして保存された動画は、実際の撮影レートがこれより高い。その場合は
-`--fps` に実撮影レートを手で指定すること（判別方法は下の「スローモーションの見分け方」）。
+`--fps` に実撮影レートを手で指定すること（跳んでいる動きなら `tools/estimate_fps.py` で推定できる）。
 """
 from __future__ import annotations
 
+import argparse
 import sys
 from pathlib import Path
 
@@ -22,10 +23,9 @@ from pipeline.video import video_info  # noqa: E402
 
 
 def main() -> None:
-    if len(sys.argv) < 2:
-        print(__doc__)
-        sys.exit(1)
-    for path in sys.argv[1:]:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("videos", nargs="+", metavar="動画")
+    for path in ap.parse_args().videos:
         info = video_info(path)
         print(f"\n{path}")
         if not info:
