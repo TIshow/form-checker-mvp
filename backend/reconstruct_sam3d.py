@@ -367,5 +367,5 @@ def main(video: str, out: str = "output_s3",
         print(f"\n⚠️ {missing} フレームで人物を推定できず、直前の値で埋めました")
     fps = f"{float(detected):.0f}" if detected else "<実fps>"
     print(f"\n→ 次: python -m analysis --joints {out_dir}/s3_joints.npy "
-          f"--fps {fps} --domain baseball_pitch")
+          f"--fps {fps} --domain <競技>")
     print("   注意: これは**カメラ空間**の座標です。世界座標ではありません")

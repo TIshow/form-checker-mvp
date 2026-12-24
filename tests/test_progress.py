@@ -158,6 +158,25 @@ def test_lesson_round_trip(tmp_path, name):
     json.loads((tmp_path / "r.json").read_text())
 
 
+@pytest.mark.parametrize("name", ["golf_swing", "opera_posture"])
+def test_whole_body_drift_does_not_move_the_compared_numbers(name):
+    """SAM 3D Body は体全体の位置が10cmほど揺れる。フォームの変化に化けないこと。
+
+    打撃とテニスは一部の指標が動く（issue 021）。直したらここに足す。
+    """
+    import analysis
+    rng = np.random.default_rng(0)
+    J = MOTIONS[name]()
+    J = J + rng.normal(0, 0.001, J.shape)      # 合成動作は手の速さが同点の枚があり、丸めで順位が変わる
+    n = len(J)
+    drift = np.stack([np.interp(np.arange(n), np.linspace(0, n - 1, 6), rng.normal(0, 0.05, 6))
+                      for _ in range(3)], -1)
+    a, b = (analysis.analyze_json(x, 30.0, name)["metrics"] for x in (J, J + drift[:, None]))
+    assert a["phases"] == b["phases"]
+    for k in P.progress_metrics(name, None):
+        assert np.isfinite(a[k]) and b[k] == pytest.approx(a[k], abs=1e-6), k
+
+
 def test_slow_motion_is_steadied_before_measuring(tmp_path):
     """240fps・1枚ずつ推定する手法のぶれで、接地とインパクトを取り違えないこと。"""
     from tools import lesson
