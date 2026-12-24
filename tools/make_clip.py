@@ -39,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import analysis  # noqa: E402
 import domains  # noqa: E402
 from analysis import progress  # noqa: E402
+from core.anchor import pin_feet_by_video  # noqa: E402
 
 #: 局面の色。表示側の THREE と合わせる（0xRRGGBB）
 PHASE_COLORS = [0xF59E0B, 0xEF4444, 0x22C55E, 0x3B82F6, 0xA855F7]
@@ -121,7 +122,8 @@ def build(joints_path: str, fps: float, domain: str, label: str,
           end: float | None = None, level_from: str | None = None,
           anchor: bool | None = None, renders: list[str] | None = None,
           audio: bool | None = None, f0_range: str | None = None,
-          contact: float | None = None, view: str | None = None) -> dict:
+          contact: float | None = None, view: str | None = None,
+          tripod: bool = False) -> dict:
     J = np.load(joints_path)
     if end is not None:
         # 解析に使う範囲を末尾で切る（動画は切らない）。関節のフレーム i は
@@ -139,6 +141,15 @@ def build(joints_path: str, fps: float, domain: str, label: str,
     use_anchor = is_camera if anchor is None else anchor
     known = None if contact is None else {"contact": contact - start}     # 動画の秒 → 関節の秒
     res = analysis.analyze_json(J, fps, domain, smooth_to_fps, level_window, use_anchor, known)
+    if tripod and use_anchor:
+        if not is_camera or level_from:
+            raise SystemExit("--tripod は、カメラ座標の復元（s3_）で --level-from なしのときだけ使えます")
+        pinned = pin_feet_by_video(np.array(res["measurement_joints"]), fps)
+        if pinned is None:
+            print("   足: 映像で止まっている足が見つからないため、足の高さで留めました")
+        else:
+            res["joints"] = pinned.round(4).tolist()
+            res["processing"]["display_anchor"] = {"method": "pin_feet_by_video"}
     res["anchored"] = bool(use_anchor)
     m = res["metrics"]
     ph = m.get("phases", {})
@@ -257,6 +268,8 @@ def main() -> None:
     ap.add_argument("--contact", type=float, default=None, metavar="秒",
                     help="打球音などで分かっている打点の時刻（動画の秒）。ストロークでは strokes.json の "
                          "contact_in_clip を渡す。無いと手の最速で代用し、数コマずれる")
+    ap.add_argument("--tripod", action="store_true",
+                    help="カメラを動かさずに撮った映像。映像で止まっている足を、3Dの表示でも止める")
     ap.add_argument("--view", default=None,
                     help="撮る向き（tools/lesson.py と同じ名前）。付けると、その向きと手法では当てにならない数字を出さない")
     ap.add_argument("--render", action="append", metavar="ラベル=動画",
@@ -291,7 +304,7 @@ def main() -> None:
                 args.label or d.label, args.video, out, args.max_width,
                 args.playback_fps, args.start, args.smooth_to_fps, args.coords, args.end,
                 args.level_from, args.anchor, args.render, args.audio, args.f0_range,
-                args.contact, args.view)
+                args.contact, args.view, args.tripod)
 
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(sanitize(res), ensure_ascii=False, allow_nan=False),

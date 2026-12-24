@@ -280,3 +280,30 @@ def test_a_mirrored_body_is_caught_even_when_the_player_stands_still(stood_still
     build(ok)
     with pytest.raises(SystemExit, match="逆向き"):
         build(mirrored)
+
+
+def test_a_foot_still_in_the_video_is_still_in_3d():
+    """奥行きが1コマごとに揺れても、止まっている足は止まり、骨の長さは変わらないこと。"""
+    from core.anchor import _LEGS, pin_feet_by_video
+    J, _ = synth_stroke("backhand", camera="behind")
+    J = np.repeat(J[:1], 60, 0) + [0, 0, 6 - J[0, S.PELVIS, 2]]
+    J[30:, [S.R_ANKLE, S.R_FOOT]] += [0.3, 0, 0]                    # 途中で右足だけ踏み替える
+    rng = np.random.default_rng(0)
+    noisy = J * (1 + rng.normal(0, 0.02, (60, 1, 1)))               # 視線方向に約12cm。映像上は動かない
+    noisy[:, [S.L_ANKLE, S.L_FOOT]] *= 1 + rng.normal(0, 0.005, (60, 1, 1))
+    out = pin_feet_by_video(noisy, 30.0)
+    moved = lambda X, j, a, b: np.ptp(X[a:b, j], axis=0).max()
+    assert moved(noisy, S.L_ANKLE, 0, 60) > 0.3
+    assert max(moved(out, S.L_ANKLE, 0, 60), moved(out, S.R_ANKLE, 0, 30), moved(out, S.R_ANKLE, 30, 60)) < 0.02
+    assert out[45, S.R_ANKLE, 0] - out[15, S.R_ANKLE, 0] == pytest.approx(0.3, abs=0.03)
+    for h, k, a, toe in _LEGS:
+        for p, q in ((h, k), (k, a), (a, toe)):
+            np.testing.assert_allclose(np.linalg.norm(out[:, p] - out[:, q], axis=1),
+                                       np.linalg.norm(noisy[:, p] - noisy[:, q], axis=1), atol=1e-6)
+
+
+def test_without_a_still_foot_nothing_is_pinned():
+    from core.anchor import pin_feet_by_video
+    J, _ = synth_stroke("backhand", camera="behind")
+    running = np.repeat(J[:1], 60, 0) + [0, 0, 6] + np.arange(60)[:, None, None] * [0.1, 0, 0]
+    assert pin_feet_by_video(running, 30.0) is None

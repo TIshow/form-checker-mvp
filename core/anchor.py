@@ -133,3 +133,116 @@ def anchor_feet(joints: np.ndarray, fps: float = 30.0,
 
     return out, {"method": "pin_feet" if pin_feet else "translation_only",
                  "slide_before_m": slide(J), "slide_after_m": slide(out)}
+
+
+# -- 三脚で撮った映像: 足が止まっているかを、高さではなく映像で決める --------------------
+#: 左右の脚 (股, 膝, 足首, つま先)
+_LEGS = ((1, 4, 7, 10), (2, 5, 8, 11))
+#: 足の映像上の位置がこの幅 [m] に、この秒数以上収まっていれば「止まっている」
+STILL_M, STILL_S = 0.06, 0.17
+
+
+def _still_runs(p: np.ndarray, n: int, tol: float) -> list[tuple[int, int]]:
+    """p (F,2) が幅 tol に収まり続ける、n コマ以上の区間 [a, b)。長いものから取り、重ねない。"""
+    F, found = len(p), []
+    for a in range(F):
+        lo = hi = p[a]
+        b = a
+        while b < F:
+            lo, hi = np.minimum(lo, p[b]), np.maximum(hi, p[b])
+            if (hi - lo).max() > tol:
+                break
+            b += 1
+        if b - a >= n:
+            found.append((a, b))
+    used, out = np.zeros(F, bool), []
+    for a, b in sorted(found, key=lambda r: r[0] - r[1]):
+        free = [i for i in range(a, b) if not used[i]]
+        if len(free) >= n and free[-1] - free[0] == len(free) - 1:
+            used[free] = True
+            out.append((free[0], free[-1] + 1))
+    return sorted(out)
+
+
+def _bend_leg(out: np.ndarray, leg: tuple[int, ...], move: np.ndarray) -> None:
+    """足首を move だけ動かし、膝の曲げで合わせる。骨の長さと膝の向きは変えない。"""
+    h, k, a, toe = leg
+    m = np.abs(move).sum(1) > 0
+    H, K, A = out[m, h], out[m, k], out[m, a]
+    thigh, shin = np.linalg.norm(K - H, axis=1), np.linalg.norm(A - K, axis=1)
+    v = A + move[m] - H
+    reach = np.linalg.norm(v, axis=1)
+    u = v / reach[:, None]
+    reach = np.clip(reach, np.abs(thigh - shin) + 1e-3, (thigh + shin) * 0.999)
+    along = (thigh ** 2 - shin ** 2 + reach ** 2) / (2 * reach)
+    side = (K - H) - ((K - H) * u).sum(1, keepdims=True) * u
+    side /= np.linalg.norm(side, axis=1, keepdims=True) + 1e-9
+    ankle = H + u * reach[:, None]
+    out[m, k] = H + u * along[:, None] + side * np.sqrt(np.maximum(thigh ** 2 - along ** 2, 0))[:, None]
+    out[m, toe] += ankle - A
+    out[m, a] = ankle
+
+
+def pin_feet_by_video(joints: np.ndarray, fps: float = 30.0) -> np.ndarray | None:
+    """映像で止まっている足を、3Dでも止める（表示用）。止まっている足が無ければ None。
+
+    joints はカメラ座標（+Z が奥）で、**カメラが動いていない**こと。
+
+    `anchor_feet` は「低い足＝着いている足」とみなすが、奥行きが1コマごとに十数 cm 揺れる
+    復元では高さも狂い、浮いた足を留めて着いた足のほうを動かすことがあった
+    （バックハンドで、止まっている足が 19cm 動いた）。映像上の位置は正確なので、そちらで決める。
+
+    体の並進を「止まっている足は同じ場所」「骨盤は映像の位置」「動きは滑らか」の最小二乗で解き、
+    残りは膝の曲げで合わせる。骨の長さは変わらない。膝角は変わるので、計測には使わない。
+    """
+    J = np.asarray(joints, dtype=float)
+    F, uv, P = len(J), J[..., :2] / J[..., 2:], J - J[:, :1]
+    if F < 3:
+        return None
+    z0 = np.median(J[:, PELVIS, 2])
+    feet = [P[:, leg[2:]].mean(1) for leg in _LEGS]
+    runs = [(k, a, b) for k, leg in enumerate(_LEGS)
+            for a, b in _still_runs(uv[:, leg[2:]].mean(1) * z0, max(3, round(STILL_S * fps)), STILL_M)]
+    if not runs:
+        return None
+
+    half = round(0.25 * fps)
+    z = np.convolve(np.pad(J[:, PELVIS, 2], half, mode="edge"), np.ones(2 * half + 1) / (2 * half + 1), "valid")
+    pelvis = np.c_[uv[:, PELVIS] * z[:, None], z]
+    # 未知数は [各コマの骨盤, 各区間の足の置き場所]。奥行きは映像から決まらないので、滑らかさに頼る
+    move, spot = np.zeros((F, 3)), np.zeros((len(runs), 3))
+    for ax, (follow, smooth) in enumerate(((0.3, 0.3), (0.3, 0.3), (0.05, 1.0))):
+        rows, want = [], []
+
+        def add(terms, value, weight):
+            r = np.zeros(F + len(runs))
+            for i, c in terms:
+                r[i] = c * weight
+            rows.append(r)
+            want.append(value * weight)
+
+        for i, (k, a, b) in enumerate(runs):
+            for t in range(a, b):
+                add(((t, 1), (F + i, -1)), -feet[k][t, ax], 1.0)
+        for t in range(F):
+            add(((t, 1),), pelvis[t, ax], follow)
+        for t in range(1, F - 1):
+            add(((t - 1, 1), (t, -2), (t + 1, 1)), 0.0, smooth)
+        x = np.linalg.lstsq(np.array(rows), np.array(want), rcond=None)[0]
+        move[:, ax], spot[:, ax] = x[:F], x[F:]
+
+    out = P + move[:, None]
+    ease = max(1, round(0.1 * fps))                         # 着く前と離れた後は、徐々に寄せる・戻す
+    for k, leg in enumerate(_LEGS):
+        d, weight = np.zeros((F, 3)), np.zeros(F)
+        for i, (kk, a, b) in enumerate(runs):
+            if kk != k:
+                continue
+            gap = spot[i] - (feet[k] + move)
+            for t in range(max(0, a - ease), min(F, b + ease)):
+                near = min(max(a, t), b - 1)
+                w = 1 - abs(t - near) / (ease + 1)
+                if w > weight[t]:
+                    weight[t], d[t] = w, gap[near] * w
+        _bend_leg(out, leg, d)
+    return out
