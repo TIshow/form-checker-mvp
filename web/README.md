@@ -61,31 +61,15 @@ python web/devserver.py   # → http://127.0.0.1:8123/compare.html
 - 復元が壊れている素材は警告を出す（接地していない・フェーズが検出できない）。
   素材の問題を解析の結果と取り違えないため
 
-## `models.html` — 復元手法を見比べる（issue #9）
+## `report.html` — 前回との比較レポート（issue 021）
 
-**同じ動画**を複数の手法（GVHMR / GEM-X / TRAM）で復元した結果を三画面で並べる。
-`compare.html` と用途が違うので別ページにしてある:
-
-|  | `compare.html` | `models.html` |
-|---|---|---|
-| 比べる対象 | 2本の動画 | 1本の動画 × 複数の手法 |
-| 時間軸 | 別々（fpsも尺も違う） | 共通（同じ動画なので） |
-| スライダー | 画面ごとに独立 | 1本で全部動く |
-| 体格差 | あるのでアバターで消す | 無い（同一人物） |
-
-指標表には**ラケットドロップ**を載せて強調している。手首→手の向きが鉛直から
-倒れる角度で、3手法での順位が目視評価の順位と一致した唯一の指標だった
-（GVHMR 116° > TRAM 72° ≒ GEM-X 72°）。腕の高さや肘角はむしろ逆の順位を示す。
-
-```bash
-python tools/make_models.py \
-  --clip GVHMR=output --clip GEM-X=output_gemx_mine --clip TRAM=output_tram_mine \
-  --fps 60 --out web/data/models.json
-```
+コーチが生徒に渡す1枚。`?student=<生徒の記号>` で `web/data/lessons/<記号>/report.json` を読む。
+作り方は `python tools/lesson.py --help`。外部のライブラリを使わないので、通信が弱い場所でも開ける。
+姿勢の絵は**撮った向きだけ**を描く（別の角度は単眼では弱い奥行きの推定を見せることになる）。
 
 ## `skeleton.js` — 3D骨格の表示（共有）
 
-`compare.html` と `models.html` が共有する。復元結果を見られる形に直す部分だけを
+`compare.html` と `clip.html` が共有する。復元結果を見られる形に直す部分だけを
 持ち、ページ固有のUI（再生・同期・アバター・描き込み）は各ページに置いてある。
 
 `toDisplay()` が揃える3つが要点:
@@ -184,12 +168,6 @@ python tools/make_clip.py --name opera_gvhmr --domain opera_posture --no-anchor 
 # オペラは既定で音声（声量・SPR・F0）を同梱し、スクラブの下に帯で描く。--no-audio で外せる
 
 # 手法が描いたレンダ動画（メッシュ重ね合わせ等）を同期表示するには --render
-# GEM-X を素のまま（上流に手を入れない。表示の足留めもしない。issue 018）
-python tools/make_clip.py --name golf_gemx --domain golf_swing --no-anchor \
-    --joints output_golf_gemx/gx_joints.npy --fps 30 --video videos/golf/golf_form1.mp4 \
-    --render "GEM-X メッシュ=output_golf_gemx/golf_form1_91d9803d02e9de9f_baked_1_incam.mp4" --render "2D検出=output_golf_gemx/0_kp2d77_overlay.mp4"
-# スマホ撮影はカメラが 10〜15° 傾く。録画の最初に直立する1秒があれば
-# --level-from 0:1 で水平を取れる（無いと前傾角がそのぶんずれる）
 ```
 
 オペラは局面が無いので、局面ボタンは「開始 / 終了」だけになる。指標はすべて

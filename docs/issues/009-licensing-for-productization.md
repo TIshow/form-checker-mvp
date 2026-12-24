@@ -24,7 +24,8 @@ LICENSE 原文も確認した（Project Registration License v1.0、2026-12-14 �
 
 ### 商用で使う前に残っていること
 
-1. **登録**（無料）: 上の LICENSE にあるフォーム。競技ごとに製品が別なら別登録
+1. **登録**（無料）: 上の LICENSE にあるフォーム。競技ごとに製品が別なら別登録。
+   **保留中**（2026-12-24。扱いは [021](021-mvp-direction.md)）
 2. **SMPL / SMPL-X の商用ライセンス**（有償）: `backend/reconstruct.py` は両方の
    モデルファイルを読み込む。GVHMR の許諾には含まれない。窓口は Meshcapade
 3. **YOLOv8 の差し替え**（無料）: AGPL-3.0。GVHMR のデモが人物検出に使っている。

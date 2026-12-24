@@ -8,7 +8,7 @@
 | `skeleton.py` | SMPL 24関節の定義・体節質量比（De Leva） |
 | `geometry.py` | 幾何ユーティリティ（純関数） |
 | `kinematics.py` | 重心・床・関節角・体幹・捻転・手の向き・キネティックチェーン |
-| `convert.py` | 他の骨格 → SMPL24（SOMA 77/78 は並べ替え、MHR 70 は骨盤・脊椎を導出） |
+| `convert.py` | 他の骨格 → SMPL24（MHR 70。骨盤・脊椎は導出） |
 | `filter.py` | 時間方向の平滑化と、直立区間からの水平出し（カメラの傾きの較正） |
 | `anchor.py` | 接地した足を動かさないよう並進を組み立て直す（foot-skate 除去） |
 | `plot.py` | 重心の高さのグラフ（任意依存 matplotlib） |

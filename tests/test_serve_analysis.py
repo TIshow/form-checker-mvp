@@ -397,36 +397,13 @@ def test_com_derived_from_joints_is_anatomical():
 
 
 # ---------------------------------------------------------------------------
-# SOMA(GEM-X) → SMPL24 の並べ替え（issue #9）
+# MHR(SAM 3D Body) → SMPL24
 # ---------------------------------------------------------------------------
-
-def test_soma_mapping_is_a_valid_permutation():
-    """24関節ぶん、重複なく SOMA の範囲内を指していること。"""
-    from core.convert import SMPL24_FROM_SOMA78, SOMA78_JOINTS
-    idx = [i for _, i in SMPL24_FROM_SOMA78]
-    assert len(idx) == 24
-    assert len(set(idx)) == 24, "同じ SOMA 関節を2度使っている"
-    assert all(0 <= i < SOMA78_JOINTS for i in idx)
-
-
-def test_soma_mapping_absorbs_missing_root():
-    """Root 込み(78)と Root 無し(77)で、同じ関節を指すこと。
-
-    ここがずれると「膝の角度」が別の関節の角度になり、しかも
-    それらしい数字が出てしまうので、取り違えに気付けない。
-    """
-    import numpy as np
-    from core.convert import to_smpl24
-    # 関節 i の座標を i にしておけば、どれを引いたかが値で分かる
-    j78 = np.arange(78, dtype=float)[None, :, None].repeat(3, axis=2)
-    j77 = j78[:, 1:, :] - 1.0          # Root を落とし、添字を1つ詰めた並び
-    assert np.array_equal(to_smpl24(j78), to_smpl24(j77) + 1.0)
-
 
 def test_mhr_mapping_is_shaped_and_derives_missing_joints():
     """MHR-70 → SMPL24。**骨盤と脊椎は MHR に無いので導出している。**
 
-    SOMA のときと違い単なる並べ替えではないので、導出のしかたを固定する。
+    単なる並べ替えではないので、導出のしかたを固定する。
     ここがずれると重心（体幹が全体の49.7%）と体幹の傾きが黙って狂う。
     """
     import numpy as np
@@ -604,14 +581,6 @@ def test_anchor_keeps_a_real_stride():
     m_fix, _ = analysis.analyze(fixed, fps, "baseball_pitch")
     assert abs(m_fix["stride_m"] - m_raw["stride_m"]) < 0.05
     assert abs(m_fix["phases"]["release"] - m_raw["phases"]["release"]) <= 1
-
-
-def test_soma_mapping_rejects_unknown_joint_count():
-    import numpy as np
-    import pytest
-    from core.convert import to_smpl24
-    with pytest.raises(ValueError, match="SOMA の関節数"):
-        to_smpl24(np.zeros((2, 24, 3)))
 
 
 # ---------------------------------------------------------------------------

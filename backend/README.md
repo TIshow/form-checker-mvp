@@ -1,13 +1,11 @@
 # backend — 3D復元を Modal のサーバーレスGPUで動かす
 
-4系統が**並行して**動く。app 名も Volume も分けてあるので互いに影響しない。
+2系統が**並行して**動く。app 名も Volume も分けてあるので互いに影響しない。
 
 | ファイル | 手法 | ライセンス | 役割 |
 |---|---|---|---|
 | `reconstruct_sam3d.py` | **SAM 3D Body + MHR** | SAM License（商用可）+ Apache-2.0 | **出荷用。** 人に見せる結果はこれで作る |
 | `reconstruct.py` | GVHMR | PRL v1.0（用途限定・要登録）+ **SMPL / SMPL-X（商用は有償）** + YOLOv8（AGPL） | **基準。** 3つの対応が済むまで外に出さない（issue 009 冒頭） |
-| `reconstruct_gemx.py` | GEM-X | Apache-2.0 + NVIDIA Open Model | 上流のデモを**手を入れずに**そのまま走らせる。ゴルフはここから 0 で積み上げ直す（issue 018）。SAM 3D Body のイメージと重みの供給元でもある |
-| `reconstruct_tram.py` | TRAM | MIT（SMPL 依存） | 評価記録 |
 
 ## 役割分担（2026-09-20）
 
@@ -34,7 +32,8 @@ modal run backend/reconstruct_sam3d.py --video videos/baseball/x.mp4 --out outpu
 python -m analysis --joints output_x/s3_joints.npy --fps 24 --domain baseball_pitch
 ```
 
-- イメージ定義は `reconstruct_gemx.py` と**1文字も変えない**こと。同じならビルド済みレイヤを再利用する
+- 重みは `gemx-assets` Volume にある。名前は GEM-X だが **SAM 3D Body の本体なので消さない**。初回は `::fetch_checkpoints`
+- イメージ定義を変えると20分以上のビルドが走る
 - 人物検出は同梱の vitdet（detectron2）ではなく GEM-X 側の YOLOX。ライセンスが軽く、イメージに既にある
 - 配列で渡すフレームは **RGB**。cv2 の BGR をそのまま渡すと、エラーなしで精度だけ落ちる
 - 出力は `s3_joints.npy`（SMPL24。骨盤・脊椎は導出）、`s3_mhr_keypoints.npy`（手を含む生の70点）、`s3_boxes.npy`（画像上の箱。左右の向きの検算用）

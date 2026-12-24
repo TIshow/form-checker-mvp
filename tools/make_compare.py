@@ -28,11 +28,10 @@ from core import detect_up_axis  # noqa: E402
 from core.skeleton import FOOT_IDS  # noqa: E402
 
 
-# 復元手法ごとの接頭辞。gv_=GVHMR、gx_=GEM-X、tr_=TRAM（issue #9）。
+# 復元手法ごとの接頭辞。gv_=GVHMR、s3_=SAM 3D Body。
 # どの出力ディレクトリでも同じように読めるようにしておく。
-# GEM-X は core/convert.py で SMPL の24関節順に並べ替え済み、TRAM は
-# 元から24関節なので、ここから下流は手法を意識しなくてよい。
-PREFIXES = ("gv_", "gx_", "tr_")
+# どちらも SMPL の24関節に揃えてあるので、ここから下流は手法を意識しなくてよい。
+PREFIXES = ("gv_", "s3_")
 
 
 def sanitize(obj) -> tuple[object, list[str]]:

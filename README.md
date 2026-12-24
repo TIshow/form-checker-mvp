@@ -111,17 +111,15 @@ python tools/camera_motion.py X.mp4        # 静止なら 0.0%/秒 前後
 
 ```
 REDESIGN.md    設計方針・技術選定・ロードマップ
-backend/       3D復元を Modal のサーバーレスGPUで実行。4系統が並行して動く
+backend/       3D復元を Modal のサーバーレスGPUで実行。2系統が並行して動く
   reconstruct_sam3d.py SAM 3D Body + MHR — 出荷用。商用可。人に見せる結果はこれ
   reconstruct.py       GVHMR  — 基準。商用は登録・SMPL・YOLOv8 の対応後（issue 009）
-  reconstruct_gemx.py  GEM-X  — 削除予定（issue 021 段階 1）
-  reconstruct_tram.py  TRAM   — 削除予定（同上）
 videos/        元動画の置き場（中身は git に入らない）。解析前の確認手順はここの README
 core/          競技に依存しない計測（純numpy / GPU不要）
   skeleton.py    SMPL 24関節の定義・体節質量比
   geometry.py    幾何ユーティリティ
   kinematics.py  重心・床・関節角・捻転・手の向き・連鎖
-  convert.py     他の骨格 → SMPL24（GEM-X の SOMA 77/78。次は MHR 127）
+  convert.py     他の骨格 → SMPL24（SAM 3D Body の MHR）
 domains/       競技ごとの局面・指標・判定
   base.py           ドメインの型。Tier A/B/C と連鎖の判定（全競技共通）
   tennis_serve.py   テニス サーブ — 実装済み
@@ -135,9 +133,8 @@ web/           ブラウザで見る（配信は web/devserver.py）
   clip.html      1本を見る — 元動画と3D骨格を同期表示。競技を問わない。人に見せる画面
   index.html     単体解析 — 動画を投げて結果を見る（GVHMR の Web API）
   compare.html   二画面   — 2本の動画を見比べる（自分 vs お手本）
-  models.html    三画面   — 削除予定（同上）
   session.html   多数本   — 1回の練習をまとめて見る（ばらつき・時系列）
-  skeleton.js    3D骨格の表示。compare/models が共有
+  skeleton.js    3D骨格の表示。compare/clip が共有
   avatar.js      VRMへのリターゲット
 tests/         合成サーブデータによる検証
 tools/         補助スクリプト
@@ -147,15 +144,14 @@ tools/         補助スクリプト
   find_serves.py   長い動画からサーブ区間を見つけ、1本ずつ切り出す
   make_clip.py     clip.html 用のデータ生成（元動画も縮小して同梱）
   make_compare.py  compare.html 用のデータ生成
-  make_models.py   削除予定（同上）
   make_session.py  多数本をまとめて集計（ばらつき・結果との関係）
-  compare_backends.py 削除予定（同上）
   golf_step_report.py ゴルフの復元結果を、変更の前後で同じ物差しで並べる
+  lesson.py        レッスンの記録と、前回との比較レポート（report.html）
   coach.py         計測値と根拠表から、LLM に助言を書かせる
 ```
 
 GVHMR が非商用だった間に代替を3つ評価した。2026-12 に条件付きで商用可になったので、
-**GVHMR を本命に戻し、比較用の GEM-X・TRAM は片付ける**（[issue 021](docs/issues/021-mvp-direction.md)）。
+**GVHMR を本命に戻し、比較用の GEM-X・TRAM は撤去した**（[issue 021](docs/issues/021-mvp-direction.md)）。
 SAM 3D Body は、GVHMR を顧客に見せる条件が揃うまでのつなぎとして残す。
 
 ```

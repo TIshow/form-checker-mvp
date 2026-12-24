@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>レッスンレポート</title>
+<style>
+  /* 生徒に渡す紙でもあるので、画面も印刷も明るい地で作る */
+  :root { --ink:#1d2733; --mute:#5f6d7c; --line:#d9e0e6; --bg:#f4f6f5; --before:#8795a3; --after:#0b7a5b; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink);
+         font:15px/1.7 -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  main { max-width:820px; margin:0 auto; padding:24px 16px 48px; }
+  header { display:flex; justify-content:space-between; align-items:flex-end; gap:12px 24px; flex-wrap:wrap; }
+  h1 { font-size:24px; margin:0; line-height:1.3; }
+  h2 { font-size:16px; margin:0 0 12px; }
+  section { background:#fff; border:1px solid var(--line); border-radius:10px; padding:18px; margin-top:16px; }
+  .meta { color:var(--mute); font-size:13px; font-weight:400; }
+  .big { display:flex; align-items:baseline; gap:6px 14px; flex-wrap:wrap; font-variant-numeric:tabular-nums; }
+  .big b { font-size:40px; line-height:1.15; }
+  .big .was { font-size:24px; color:var(--mute); }
+  .verdict { font-weight:600; margin:8px 0 0; }
+  svg { display:block; width:100%; height:auto; }
+  svg.dots { max-width:520px; margin:8px 0; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th, td { text-align:left; padding:10px 8px 10px 0; border-bottom:1px solid var(--line); vertical-align:top; }
+  thead th { color:var(--mute); font-size:13px; font-weight:500; }
+  td.num { white-space:nowrap; }
+  tr:last-child td, tr:last-child th { border-bottom:0; }
+  .scroll { overflow-x:auto; }
+  .poses { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; }
+  .poses figure { margin:0; } .poses figcaption { text-align:center; font-size:13px; color:var(--mute); }
+  .key { display:inline-block; width:18px; height:4px; border-radius:2px; vertical-align:middle; margin-right:6px; }
+  textarea { width:100%; min-height:96px; border:1px solid var(--line); border-radius:8px; padding:10px;
+             font:inherit; color:inherit; resize:vertical; }
+  button { font:inherit; border:1px solid var(--line); border-radius:8px; background:#fff; padding:8px 16px; cursor:pointer; }
+  button:focus-visible, textarea:focus-visible { outline:3px solid #0b7a5b55; }
+  .alert { border-color:#d9a441; background:#fff8e8; }
+  #printed { display:none; white-space:pre-wrap; }
+  @media (max-width:560px) { .poses { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+  @media print {
+    @page { size:A4; margin:12mm; }
+    body { background:#fff; font-size:12px; } main { padding:0; max-width:none; }
+    section { break-inside:avoid; margin-top:10px; padding:12px; } button, textarea { display:none; }
+    #printed { display:block; } .poses { grid-template-columns:repeat(4,minmax(0,1fr)); }
+  }
+</style>
+<main id="app"><p>読み込み中…</p></main>
+<script type="module">
+const BONES = [[1,0],[2,0],[3,0],[4,1],[5,2],[6,3],[7,4],[8,5],[9,6],[10,7],[11,8],[12,9],[13,9],[14,9],
+  [15,12],[16,13],[17,14],[18,16],[19,17],[20,18],[21,19],[22,20],[23,21]];
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+const app = document.getElementById("app");
+const day = s => { const [y, m, d] = s.split("-"); return `${+y}年${+m}月${+d}日`; };
+const num = (v, r) => v == null ? "—" : v.toFixed(r.digits);
+const unit = r => r.unit ? ` ${r.unit}` : "";
+
+function verdict(r) {
+  if (r.verdict === "no_data") return "この項目は測れませんでした";
+  if (r.verdict === "too_few") return "判定には本数が足りません";
+  if (r.verdict === "within_noise") return "普段のばらつきの範囲内です";
+  return r.diff > 0 ? "ばらつきを超えて増えました" : "ばらつきを超えて減りました";
+}
+
+// 1本ずつの値を点で並べる。平均だけだと、ばらつきの大きさが見えない
+function dots(r) {
+  const all = [...r.before, ...r.after];
+  if (!all.length) return "";
+  let lo = Math.min(...all), hi = Math.max(...all);
+  const pad = (hi - lo || Math.abs(hi) || 1) * 0.12; lo -= pad; hi += pad;
+  const x = v => 48 + (v - lo) / (hi - lo) * 300;
+  const row = (vals, mean, y, color, name) =>
+    `<text x="0" y="${y + 5}" font-size="14" fill="#5f6d7c">${name}</text>`
+    + `<line x1="48" x2="352" y1="${y}" y2="${y}" stroke="#d9e0e6"/>`
+    + vals.map(v => `<circle cx="${x(v)}" cy="${y}" r="6" fill="${color}" fill-opacity=".45"/>`).join("")
+    + (mean == null ? "" : `<line x1="${x(mean)}" x2="${x(mean)}" y1="${y - 13}" y2="${y + 13}" stroke="${color}" stroke-width="3"/>`);
+  return `<svg class="dots" viewBox="0 0 360 84" role="img" aria-label="${esc(r.label)}の1本ずつの値">`
+    + row(r.before, r.before_mean, 22, "#8795a3", "前回") + row(r.after, r.after_mean, 62, "#0b7a5b", "今回") + `</svg>`;
+}
+
+// 枠は全局面で共通にする。局面ごとに合わせると、足元の高さも縮尺もずれて見える
+function frame(sides) {
+  const pts = sides.flatMap(s => Object.values(s.poses).flat());
+  return { half: Math.max(0.6, ...pts.map(p => Math.abs(p[0]))) + 0.1, top: Math.max(1.7, ...pts.map(p => p[1])) + 0.1 };
+}
+
+function pose(a, b, { half, top }) {
+  // 前回と今回を足元で重ねる。大きさは揃えない（同じ人なので）
+  const draw = (P, color, width) => BONES.map(([i, j]) =>
+    `<line x1="${P[i][0]}" y1="${-P[i][1]}" x2="${P[j][0]}" y2="${-P[j][1]}" stroke="${color}" stroke-width="${width}" stroke-linecap="round"/>`).join("")
+    + `<circle cx="${P[15][0]}" cy="${-P[15][1]}" r=".07" fill="${color}"/>`;
+  return `<svg viewBox="${-half} ${-top} ${half * 2} ${top + 0.06}">`
+    + draw(a, "#b3bec8", 0.028) + draw(b, "#0b7a5b", 0.034) + `</svg>`;
+}
+
+function render(d, store) {
+  const focus = d.rows.find(r => r.focus), rest = d.rows.filter(r => !r.focus);
+  document.title = `レッスンレポート ${d.student} ${d.after.date}`;
+  const few = d.rows.some(r => r.verdict === "too_few");
+  const html = [`<header><div><h1>レッスンレポート</h1><div class="meta">${esc(d.domain_label)}　生徒 ${esc(d.student)}</div></div>
+    <button id="print">印刷・PDFにする</button></header>
+    <p class="meta">前回 ${day(d.before.date)}（${d.before.n}本） → 今回 ${day(d.after.date)}（${d.after.n}本）</p>`];
+  if (d.demo) html.push(`<section class="alert"><b>見本です。</b>画面を確かめるために加工したデータで、実際の2回の記録ではありません。</section>`);
+  if (!d.comparable) {
+    html.push(`<section class="alert"><h2>今回は比べられません</h2><ul>${d.reasons.map(r => `<li>${esc(r)}</li>`).join("")}</ul>
+      <p>撮り方が違うと、フォームの違いと見分けがつきません。</p></section>`);
+  } else {
+    if (focus) html.push(`<section><h2>前回決めたテーマ：${esc(focus.label)}</h2>
+      <div class="big"><span class="was">${num(focus.before_mean, focus)}</span><span aria-hidden="true">→</span><b>${num(focus.after_mean, focus)}</b><span>${esc(focus.unit)}</span></div>
+      <p class="verdict">${verdict(focus)}</p>${dots(focus)}<p class="meta">${esc(focus.note)}。点は1本ずつ、縦線は平均です。</p></section>`);
+    const box = frame([d.before, d.after]);
+    const phases = Object.keys(d.after.poses).filter(k => d.before.poses[k]);
+    html.push(`<section><h2>姿勢の比較（${esc(d.view)}から）</h2>
+      <p class="meta"><span class="key" style="background:#b3bec8"></span>前回　<span class="key" style="background:#0b7a5b"></span>今回　それぞれ、その日の普段の動きに最も近い1本です。</p>
+      <div class="poses">${phases.map(k => `<figure>${pose(d.before.poses[k], d.after.poses[k], box)}<figcaption>${esc(d.phase_labels[k] || k)}</figcaption></figure>`).join("")}</div></section>`);
+    html.push(`<section><h2>${focus ? "その他の数字" : "数字の比較"}</h2><div class="scroll"><table><thead><tr><th>項目</th><th>前回</th><th>今回</th><th>判定</th></tr></thead><tbody>
+      ${rest.map(r => `<tr><th scope="row">${esc(r.label)}<div class="meta">${esc(r.note)}</div></th><td class="num">${num(r.before_mean, r)}${esc(unit(r))}</td><td class="num">${num(r.after_mean, r)}${esc(unit(r))}</td><td>${verdict(r)}</td></tr>`).join("")}
+      </tbody></table></div></section>`);
+  }
+  html.push(`<section><h2>コーチから</h2><textarea id="comment" aria-label="コーチのコメント" placeholder="次回までに意識すること"></textarea><div id="printed"></div></section>`);
+  html.push(`<p class="meta">スマホ1台の動画から3Dの姿勢を推定した値です（${esc(d.method)}、${d.fps}fps）。増減が良いか悪いかは、この数字だけでは決まりません。
+    ${few ? "1回に5本以上撮ると、変化を判定できます。" : ""}カメラの位置や高さが前回と違うと、フォームが同じでも数字が動きます。</p>`);
+  app.innerHTML = html.join("");
+
+  const box = document.getElementById("comment"), printed = document.getElementById("printed");
+  let saved = null; try { saved = localStorage.getItem(store); } catch (e) { /* 保存できない環境でも表示はする */ }
+  box.value = saved ?? d.comment ?? "";
+  const sync = () => { printed.textContent = box.value; };
+  box.oninput = () => { sync(); try { localStorage.setItem(store, box.value); } catch (e) { /* 同上 */ } };
+  sync();
+  document.getElementById("print").onclick = () => print();
+}
+
+const student = new URLSearchParams(location.search).get("student") || "";
+try {
+  if (!/^[A-Za-z0-9_-]+$/.test(student)) throw new Error("URL に ?student=<生徒の記号> を付けてください。");
+  const res = await fetch(`data/lessons/${student}/report.json`);
+  if (!res.ok) throw new Error(`${student} のレポートがまだありません。tools/lesson.py report で作れます。`);
+  const d = await res.json();
+  render(d, `report:${student}:${d.before.date}:${d.after.date}`);
+} catch (e) { app.innerHTML = `<p>${esc(e.message)}</p>`; }
+</script>
+</html>

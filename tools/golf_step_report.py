@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""ゴルフの復元結果を、ステップ間で同じ物差しで並べる（issue 018）。
+"""ゴルフの復元結果を、変更の前後で同じ物差しで並べる（issue 021 段階 2・3）。
 
-    python tools/golf_step_report.py output_golf_gemx/gx_joints.npy output_golf_gemx_fit/gx_joints.npy
+    python tools/golf_step_report.py output_golf/gv_joints.npy output_golf_yolox/gv_joints.npy
 
-引数は SMPL24 順の関節列 (F,24,3)。何本でも。GVHMR の参照（非商用・確認用）を
-並べたければ `output_golf/gv_joints.npy` も渡す。
+引数は SMPL24 順の関節列 (F,24,3)。何本でも。
 
 指標は「復元が壊れていないか」を見るためのもの。再投影誤差はここには無い
 （それは合わせ込みの目的関数なので、下がって当然）。

@@ -43,13 +43,22 @@ class GolfSwing(NotImplementedDomain):
     chain_min_fps = DEFAULT_CHAIN_MIN_FPS
     headline = ("x_factor_at_top_deg", "head_move_cm", "spine_tilt_change_deg",
                 "tempo_ratio", "lead_knee_at_impact_deg", "grip_spread_sd_cm")
+    #: 前回と比べる指標（analysis/progress.py）。両手首の距離は復元の健全性の指標で、
+    #: フォームではないので入れない
+    progress_metrics = ("tempo_ratio", "downswing_s", "head_move_cm",
+                        "lead_knee_at_impact_deg", "x_factor_at_top_deg",
+                        "spine_tilt_change_deg")
+    #: その向きから撮ると測れない量。前傾は正面だと奥行き方向になる
+    #: （実測で GVHMR と 18.7° 食い違った。videos/README.md）
+    unreliable_by_view = {"face_on": ("spine_tilt_change_deg",)}
     #: 重心グラフはダウンスイング（トップ→インパクト）を見たい
     plot_phases = ("top", "impact")
     metric_labels = {
         "x_factor_at_top_deg": ("トップの捻転差", "°", 0, "位置ベース・弱い指標"),
-        "head_move_cm": ("頭の上下動", "cm", 1, "足元基準。小さいほど軸が安定"),
+        "head_move_cm": ("頭の上下動", "cm", 1, "足元を基準にした、始動前からインパクトまでの幅"),
         "spine_tilt_change_deg": ("前傾の変化", "°", 0, "アドレス→インパクト"),
         "tempo_ratio": ("テンポ比", "", 2, "バックスイング:ダウンスイング"),
+        "downswing_s": ("切り返し→インパクト", "秒", 2, "トップからの所要時間"),
         "lead_knee_at_impact_deg": ("インパクトのリード膝", "°", 0, "大きいほど伸びている"),
         "grip_spread_sd_cm": ("両手首の距離のばらつき", "cm", 1, "復元の健全性。大きいと腕が崩れている"),
     }

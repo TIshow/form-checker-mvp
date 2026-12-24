@@ -1,6 +1,5 @@
 /**
- * 3D骨格の表示。compare.html（2本の動画を比べる）と models.html
- * （1本を複数の手法で比べる）が共有する。
+ * 3D骨格の表示。compare.html と clip.html が共有する。
  *
  * ここに置いてあるのは「復元結果を見られる形に直す」処理で、
  * ページ固有のUI（再生・同期・アバター・描き込み）は各ページに置く。
@@ -41,7 +40,7 @@ export function toDisplay(clip) {
   //
   // 上軸だけ符号を変えると、座標系の掌性（determinant）が −1 になり
   // **骨格が鏡像になる**——左右の手足が入れ替わって表示される。
-  // 世界座標で返す手法（GVHMR/TRAM/GEM-X）は上が +Y なので sg=+1 で
+  // 世界座標で返す手法（GVHMR）は上が +Y なので sg=+1 で
   // 何も起きず、長く気付かなかった。カメラ空間で返す SAM 3D Body は
   // 画像の慣習で Y が下向き（sg=−1）なので、そこで初めて出た。
   // 2軸を反転すれば det は +1 に戻り、Y軸まわりの180°回転と同じになる。
@@ -88,7 +87,7 @@ export function toDisplayDir(clip, v) {
  * 戻り値の `scene` にアバター等を足せるので、compare.html はそれで拡張している。
  *
  * @param host  描画先の要素。大きさはCSSで決める
- * @param clip  make_compare.py / make_models.py が出す1クリップぶんのJSON
+ * @param clip  make_compare.py / make_clip.py が出す1クリップぶんのJSON
  * @param color 関節の色（局面の色が優先される）
  */
 export function createPane(host, clip, color) {

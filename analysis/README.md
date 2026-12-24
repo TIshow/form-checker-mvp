@@ -31,7 +31,7 @@ python -m analysis --joints out/joints.npy --fps 60 --domain golf_swing --save o
 |---|---|---|
 | `gv_joints.npy` | (F, 24, 3) | SMPL 24関節の world座標 [m] |
 
-他の骨格（GEM-X の SOMA 77関節など）は `core.convert` で並べ替えてから渡す。
+他の骨格（SAM 3D Body の MHR など）は `core.convert` で並べ替えてから渡す。
 重心・上軸・利き側はすべて関節から導出するので、入力はこの1ファイルでよい。
 
 ## テスト
@@ -44,3 +44,8 @@ pytest
 `tests/synth.py` が合成サーブを生成する。タイミングは秒で定義してあり、
 fps を変えても同じ実時間の動作になる。このテストは実際に2つのバグを検出した。
 閾値やルールを触ったら必ず走らせること。
+
+## 前回との比較（`progress.py`）
+
+1回に複数本を撮って群どうしで比べ、ばらつきを超えた差だけを「変わった」と言う。
+判定の考え方と確認結果は [issue 021](../docs/issues/021-mvp-direction.md) の段階 4。

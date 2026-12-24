@@ -1,26 +1,29 @@
 """SAM 3D Body + MHR を Modal のサーバーレスGPUで動かす（issue #11）。
 
-    modal run backend/reconstruct_sam3d.py::explore                    # 初回。APIを調べる
+    modal run backend/reconstruct_sam3d.py::fetch_checkpoints          # 初回のみ。重みを Volume へ
+    modal run backend/reconstruct_sam3d.py::explore                    # API と重みの在処を確認
     modal run backend/reconstruct_sam3d.py --video videos/baseball/x.mp4 --out output_s3
 
-GVHMR 版・GEM-X 版と**並行して**置く。既存経路は一切変えない。
+GVHMR 版（`reconstruct.py`）と**並行して**置く。
 
 ## なぜ評価するのか
 
-GVHMR も SMPL も非商用で、収益化の出口が無い（[009]）。SAM 3D Body は
+評価した時点では GVHMR も SMPL も非商用だった（GVHMR は 2026-12 に条件付きで商用可。
+[009] 冒頭）。SAM 3D Body は
 
   コード・重み   SAM License（royalty-free で商用可。MAU の閾値なし）
   人体モデル MHR  **Apache-2.0**（SMPL を必要としない）
 
 で、ライセンスだけ見れば今まで調べた中で最も条件が良い。
 
-## GEM-X のイメージをそのまま使う
+## なぜ GEM-X のリポジトリと Volume を使っているのか
 
-**ビルド定義を GEM-X 版と1文字も変えないこと。** Modal は定義が同じなら
-ビルド済みレイヤを再利用するので、ここは数秒で立ち上がる。GEM-X は
-`third_party/sam-3d-body` を submodule で持っており、重みも
-`nvidia/GEM-X` から `sam3d_body.ckpt` / `model_config.yaml` / `mhr_model.pt`
-を落としてあるので、**既に全部揃っている**。
+GEM-X 自体の評価は終わって撤去したが（issue 021）、SAM 3D Body は GEM-X の
+リポジトリに submodule（`third_party/sam-3d-body`）として入っており、人物検出の
+YOLOX もそこのものを使う。重みも `nvidia/GEM-X` から取っている。
+**`GEM-X` という名前のものを残骸だと思って消すと、SAM 3D Body が動かなくなる。**
+
+image の定義を1文字でも変えると、Modal が全レイヤを作り直す（20分以上）。
 
 重みを NVIDIA 経由で取ることには意味がある。Meta の申請制リポジトリを
 通さずに済むうえ、NVIDIA が商用ライセンスの製品に同梱して再配布している
@@ -60,8 +63,7 @@ ASSETS = "/assets"
 GEMX_COMMIT = "3299255"
 
 # ---------------------------------------------------------------------------
-# ★ ここから下の image 定義は backend/reconstruct_gemx.py と同一にしておく。
-#    1文字でも違うと Modal が別イメージとして丸ごとビルドし直す（20分以上）。
+# ★ ここから下の image 定義を変えると、Modal が丸ごとビルドし直す（20分以上）。
 # ---------------------------------------------------------------------------
 image = (
     modal.Image.from_registry(
@@ -97,6 +99,28 @@ vol = modal.Volume.from_name("gemx-assets", create_if_missing=True)
 
 CKPT = f"{ASSETS}/checkpoints/sam-3d-body-dinov3/sam3d_body.ckpt"
 MHR = f"{ASSETS}/mhr_data/mhr_model.pt"
+
+HF_REPO = "nvidia/GEM-X"
+HF_FILES = [
+    ("sam3d_body.ckpt", "checkpoints/sam-3d-body-dinov3"),
+    ("model_config.yaml", "checkpoints/sam-3d-body-dinov3"),
+    ("mhr_model.pt", "mhr_data"),
+]
+
+
+@app.function(image=image, volumes={ASSETS: vol}, timeout=3600)
+def fetch_checkpoints():
+    """SAM 3D Body と MHR の重みを Volume に取得（初回のみ）。"""
+    import os
+
+    from huggingface_hub import hf_hub_download
+
+    for fname, sub in HF_FILES:
+        dest = f"{ASSETS}/{sub}"
+        os.makedirs(dest, exist_ok=True)
+        p = hf_hub_download(repo_id=HF_REPO, filename=fname, local_dir=dest)
+        print(f"✅ {p}  ({os.path.getsize(p) / 1e6:.0f} MB)")
+    vol.commit()
 
 
 # ---------------------------------------------------------------------------

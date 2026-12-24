@@ -27,7 +27,7 @@
 
   /* minmax(0,1fr) にしないと、列は「内容より狭くならない」ため、
      キャンバスを広げる → 列が広がる → 次のフレームでさらに広げる、
-     という増幅ループになって画面が横に伸び続ける（models.html で発生）。 */
+     という増幅ループになって画面が横に伸び続ける。 */
   #panes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px;
            position:relative; }
   @media (max-width:880px){ #panes { grid-template-columns:1fr; } }

@@ -15,3 +15,6 @@ web/result_sample.json
 web/avatar/
 *.log
 web/data/
+
+# 生徒の身体の記録。絶対に git に入れない
+lessons/
