@@ -116,20 +116,11 @@ def compare(before: dict, after: dict) -> dict:
     if why:
         return {"comparable": False, "reasons": why, "rows": []}
 
-    d = domains.get(before["domain"])
-    keys = progress_metrics(before["domain"], before.get("view"))
-    focus = before.get("focus") if before.get("focus") in keys else None
-    rows = []
-    for k in keys:
-        a, b = _values(before, k), _values(after, k)
-        label, unit, digits, note = d.metric_labels.get(k, (k, "", 2, ""))
-        row = {"key": k, "label": label, "unit": unit, "digits": digits, "note": note,
-               "focus": k == focus, "before": a.tolist(), "after": b.tolist(),
-               "before_mean": float(a.mean()) if len(a) else None,
-               "after_mean": float(b.mean()) if len(b) else None,
-               "diff": float(b.mean() - a.mean()) if len(a) and len(b) else None,
-               "p": permutation_p(a, b) if len(a) >= 2 and len(b) >= 2 else None}
-        rows.append(row)
+    focus, rows = _rows(before, before, after)
+    for r in rows:
+        a, b = np.array(r["before"]), np.array(r["after"])
+        r["diff"] = float(b.mean() - a.mean()) if len(a) and len(b) else None
+        r["p"] = permutation_p(a, b) if len(a) >= 2 and len(b) >= 2 else None
 
     others = sorted((r for r in rows if not r["focus"] and r["p"] is not None), key=lambda r: r["p"])
     prev = 0.0
@@ -149,6 +140,29 @@ def compare(before: dict, after: dict) -> dict:
             r["verdict"] = CHANGED if r["p_adjusted"] <= ALPHA else WITHIN
     rows.sort(key=lambda r: not r["focus"])
     return {"comparable": True, "reasons": [], "focus": focus, "rows": rows}
+
+
+def first(session: dict) -> dict:
+    """最初の1回の表。比べる相手がいないので、差も判定も付けない。"""
+    focus, rows = _rows(session, None, session)
+    rows.sort(key=lambda r: not r["focus"])
+    return {"comparable": True, "reasons": [], "focus": focus, "rows": rows}
+
+
+def _rows(themed: dict, before: dict | None, after: dict) -> tuple[str | None, list[dict]]:
+    """(テーマ, 指標ごとの行)。テーマは `themed` の回に決めてあったもの。"""
+    d = domains.get(after["domain"])
+    keys = progress_metrics(after["domain"], after.get("view"))
+    focus = themed.get("focus") if themed.get("focus") in keys else None
+    rows = []
+    for k in keys:
+        a, b = _values(before, k) if before else np.array([]), _values(after, k)
+        label, unit, digits, note = d.metric_labels.get(k, (k, "", 2, ""))
+        rows.append({"key": k, "label": label, "unit": unit, "digits": digits, "note": note,
+                     "focus": k == focus, "before": a.tolist(), "after": b.tolist(),
+                     "before_mean": float(a.mean()) if len(a) else None,
+                     "after_mean": float(b.mean()) if len(b) else None})
+    return focus, rows
 
 
 def representative(session: dict, keys: list[str]) -> int:

@@ -69,7 +69,7 @@ function verdict(r) {
   return r.diff > 0 ? "ばらつきを超えて増えました" : "ばらつきを超えて減りました";
 }
 
-// 1本ずつの値を点で並べる。平均だけだと、ばらつきの大きさが見えない
+// 1本ずつの値を点で並べる。平均だけだと、ばらつきの大きさが見えない。1回目は「今回」だけ
 function dots(r) {
   const all = [...r.before, ...r.after];
   if (!all.length) return "";
@@ -81,8 +81,10 @@ function dots(r) {
     + `<line x1="48" x2="352" y1="${y}" y2="${y}" stroke="#d9e0e6"/>`
     + vals.map(v => `<circle cx="${x(v)}" cy="${y}" r="6" fill="${color}" fill-opacity=".45"/>`).join("")
     + (mean == null ? "" : `<line x1="${x(mean)}" x2="${x(mean)}" y1="${y - 13}" y2="${y + 13}" stroke="${color}" stroke-width="3"/>`);
-  return `<svg class="dots" viewBox="0 0 360 84" role="img" aria-label="${esc(r.label)}の1本ずつの値">`
-    + row(r.before, r.before_mean, 22, "#8795a3", "前回") + row(r.after, r.after_mean, 62, "#0b7a5b", "今回") + `</svg>`;
+  const two = r.before.length > 0;
+  return `<svg class="dots" viewBox="0 0 360 ${two ? 84 : 44}" role="img" aria-label="${esc(r.label)}の1本ずつの値">`
+    + (two ? row(r.before, r.before_mean, 22, "#8795a3", "前回") : "")
+    + row(r.after, r.after_mean, two ? 62 : 22, "#0b7a5b", "今回") + `</svg>`;
 }
 
 // 枠は全局面で共通にする。局面ごとに合わせると、足元の高さも縮尺もずれて見える
@@ -97,36 +99,40 @@ function pose(a, b, { half, top }) {
     `<line x1="${P[i][0]}" y1="${-P[i][1]}" x2="${P[j][0]}" y2="${-P[j][1]}" stroke="${color}" stroke-width="${width}" stroke-linecap="round"/>`).join("")
     + `<circle cx="${P[15][0]}" cy="${-P[15][1]}" r=".07" fill="${color}"/>`;
   return `<svg viewBox="${-half} ${-top} ${half * 2} ${top + 0.06}">`
-    + draw(a, "#b3bec8", 0.028) + draw(b, "#0b7a5b", 0.034) + `</svg>`;
+    + (a ? draw(a, "#b3bec8", 0.028) : "") + draw(b, "#0b7a5b", 0.034) + `</svg>`;
 }
 
 function render(d, store) {
   const focus = d.rows.find(r => r.focus), rest = d.rows.filter(r => !r.focus);
   document.title = `レッスンレポート ${d.student} ${d.after.date}`;
-  const few = d.rows.some(r => r.verdict === "too_few");
+  const first = !d.before;      // 最初の1回。比べる相手がいない
+  const few = first ? d.after.n < 5 : d.rows.some(r => r.verdict === "too_few");
   const html = [`<header><div><h1>レッスンレポート</h1><div class="meta">${esc(d.domain_label)}　生徒 ${esc(d.student)}</div></div>
     <button id="print">印刷・PDFにする</button></header>
-    <p class="meta">前回 ${day(d.before.date)}（${d.before.n}本） → 今回 ${day(d.after.date)}（${d.after.n}本）</p>`];
+    <p class="meta">${first ? "" : `前回 ${day(d.before.date)}（${d.before.n}本） → 今回 `}${day(d.after.date)}（${d.after.n}本）</p>`];
   if (d.demo) html.push(`<section class="alert"><b>見本です。</b>画面を確かめるためのもので、実際の2回の記録ではありません。</section>`);
   if (!d.comparable) {
     html.push(`<section class="alert"><h2>今回は比べられません</h2><ul>${d.reasons.map(r => `<li>${esc(r)}</li>`).join("")}</ul>
       <p>このまま比べると、フォームの違いと見分けがつきません。</p></section>`);
   } else {
-    if (focus) html.push(`<section><h2>前回決めたテーマ：${esc(focus.label)}</h2>
-      <div class="big"><span class="was">${num(focus.before_mean, focus)}</span><span aria-hidden="true">→</span><b>${num(focus.after_mean, focus)}</b><span>${esc(focus.unit)}</span></div>
-      <p class="verdict">${verdict(focus)}</p>${dots(focus)}<p class="meta">${esc(focus.note)}。点は1本ずつ、縦線は平均です。</p></section>`);
-    const box = frame([d.before, d.after]);
-    const phases = Object.keys(d.after.poses).filter(k => d.before.poses[k]);
-    html.push(`<section><h2>姿勢の比較（${esc(d.view)}から）</h2>
-      <p class="meta"><span class="key" style="background:#b3bec8"></span>前回　<span class="key" style="background:#0b7a5b"></span>今回　それぞれ、その日の普段の動きに最も近い1本です。</p>
-      <div class="poses" style="--n:${phases.length}">${phases.map(k => `<figure>${pose(d.before.poses[k], d.after.poses[k], box)}<figcaption>${esc(d.phase_labels[k] || k)}</figcaption></figure>`).join("")}</div></section>`);
-    html.push(`<section><h2>${focus ? "その他の数字" : "数字の比較"}</h2><div class="scroll"><table><thead><tr><th>項目</th><th>前回</th><th>今回</th><th>判定</th></tr></thead><tbody>
-      ${rest.map(r => `<tr><th scope="row">${esc(r.label)}<div class="meta">${esc(r.note)}</div></th><td class="num">${num(r.before_mean, r)}${esc(unit(r))}</td><td class="num">${num(r.after_mean, r)}${esc(unit(r))}</td><td>${verdict(r)}</td></tr>`).join("")}
+    if (focus) html.push(`<section><h2>${first ? "次回までのテーマ" : "前回決めたテーマ"}：${esc(focus.label)}</h2>
+      <div class="big">${first ? "" : `<span class="was">${num(focus.before_mean, focus)}</span><span aria-hidden="true">→</span>`}<b>${num(focus.after_mean, focus)}</b><span>${esc(focus.unit)}</span></div>
+      <p class="verdict">${first ? "次回、この数字が変わったかを確かめます" : verdict(focus)}</p>${dots(focus)}<p class="meta">${esc(focus.note)}。点は1本ずつ、縦線は平均です。</p></section>`);
+    const box = frame(first ? [d.after] : [d.before, d.after]);
+    const phases = Object.keys(d.after.poses).filter(k => first || d.before.poses[k]);
+    html.push(`<section><h2>${first ? "姿勢" : "姿勢の比較"}（${esc(d.view)}から）</h2>
+      <p class="meta">${first ? "この日の普段の動きに最も近い1本です。" : `<span class="key" style="background:#b3bec8"></span>前回　<span class="key" style="background:#0b7a5b"></span>今回　それぞれ、その日の普段の動きに最も近い1本です。`}</p>
+      <div class="poses" style="--n:${phases.length}">${phases.map(k => `<figure>${pose(d.before?.poses[k], d.after.poses[k], box)}<figcaption>${esc(d.phase_labels[k] || k)}</figcaption></figure>`).join("")}</div></section>`);
+    const cells = first
+      ? r => [num(r.after_mean, r) + unit(r), r.after.length ? `${num(Math.min(...r.after), r)}〜${num(Math.max(...r.after), r)}${unit(r)}` : "—"]
+      : r => [num(r.before_mean, r) + unit(r), num(r.after_mean, r) + unit(r)];
+    html.push(`<section><h2>${focus ? "その他の数字" : first ? "今回の数字" : "数字の比較"}</h2><div class="scroll"><table><thead><tr><th>項目</th>${first ? "<th>平均</th><th>1本ずつの幅</th>" : "<th>前回</th><th>今回</th><th>判定</th>"}</tr></thead><tbody>
+      ${rest.map(r => `<tr><th scope="row">${esc(r.label)}<div class="meta">${esc(r.note)}</div></th>${cells(r).map(c => `<td class="num">${esc(c)}</td>`).join("")}${first ? "" : `<td>${verdict(r)}</td>`}</tr>`).join("")}
       </tbody></table></div></section>`);
   }
   html.push(`<section><h2>コーチから</h2><textarea id="comment" aria-label="コーチのコメント" placeholder="次回までに意識すること"></textarea><div id="printed"></div></section>`);
-  html.push(`<p class="meta">スマホ1台の動画から3Dの姿勢を推定した値です（${esc(d.method)}、${d.fps}fps）。増減が良いか悪いかは、この数字だけでは決まりません。
-    ${few ? "1回に5本以上撮ると、変化を判定できます。" : ""}カメラの位置や高さが前回と違うと、フォームが同じでも数字が動きます。</p>`);
+  html.push(`<p class="meta">スマホ1台の動画から3Dの姿勢を推定した値です（${esc(d.method)}、${d.fps}fps）。${first ? "数字が大きいほど良い、小さいほど良い、とは限りません。" : "増減が良いか悪いかは、この数字だけでは決まりません。"}
+    ${few ? "1回に5本以上撮ると、変化を判定できます。" : ""}${first ? "次回も同じ場所と高さから撮ってください。カメラの位置が変わると、フォームが同じでも数字が動きます。" : "カメラの位置や高さが前回と違うと、フォームが同じでも数字が動きます。"}</p>`);
   app.innerHTML = html.join("");
 
   const box = document.getElementById("comment"), printed = document.getElementById("printed");
@@ -144,7 +150,7 @@ try {
   const res = await fetch(`data/lessons/${student}/report.json`);
   if (!res.ok) throw new Error(`${student} のレポートがまだありません。tools/lesson.py report で作れます。`);
   const d = await res.json();
-  render(d, `report:${student}:${d.before.date}:${d.after.date}`);
+  render(d, `report:${student}:${d.before?.date ?? "first"}:${d.after.date}`);
 } catch (e) { app.innerHTML = `<p>${esc(e.message)}</p>`; }
 </script>
 </html>

@@ -3,17 +3,17 @@
 スマホで撮った動画から身体の動きを**3Dで測り**、前回と比べ、
 **「どこをどう直すか」を根拠付きで返す**ツール。
 
-**現在の目標: ゴルフのコーチがレッスンで使える MVP。**
+**現在の目標: レッスンで使える MVP。テニスから始め、次にゴルフのコーチへ広げる。**
 撮る → 測る → 前回と比べる → 生徒に渡すレポートになる、までを作る。
 方針・段階・優先順位の正本は **[issue 021](docs/issues/021-mvp-direction.md)**。
 
 | 層 | 担当 |
 |---|---|
-| 測る | GVHMR（顧客に見せる条件が揃うまでは SAM 3D Body） |
+| 測る | サーブは GVHMR（個人利用の範囲）。商用を目指すものは、条件が揃うまで SAM 3D Body |
 | 意味づけ | `domains/` の局面・指標・根拠表 |
 | 説明 | LLM（`analysis/coach.py`）。測定と判定はさせない |
 
-テニスから始まり、野球・オペラ・ゴルフに広げた。ゴルフ以外は残したまま凍結している。
+テニスから始まり、野球・オペラ・ゴルフに広げた。野球とオペラは残したまま凍結している。
 
 ---
 
@@ -155,8 +155,8 @@ GVHMR が非商用だった間に代替を3つ評価した。2026-12 に条件�
 SAM 3D Body は、GVHMR を顧客に見せる条件が揃うまでのつなぎとして残す。
 
 ```
-本命    GVHMR               登録・SMPL・YOLOv8 の対応が済むまで人に見せない（issue 009）
-つなぎ  SAM 3D Body + MHR   商用可。それまで人に見せる結果はこれで作る
+本命    GVHMR               登録・SMPL・YOLOv8 の対応が済むまで顧客に見せない（issue 009）
+つなぎ  SAM 3D Body + MHR   商用可。それまで顧客に見せる結果はこれで作る
 ```
 
 3D復元は GPU が要るため Modal 上で実行して**24関節**を返し、その関節から
@@ -173,6 +173,11 @@ pytest
 
 # 動画の実fpsを確認（時間の指標はすべてこの値に依存する）
 python tools/videoinfo.py temp_my_serve.mp4
+
+# テニスのレッスン: 切り出し → 復元と記録 → 前回との比較。説明は --help
+python tools/find_serves.py lesson.MOV --expect 10 --extract clips --sheet clips/sheet.png
+python tools/lesson.py add --student s01 --view side --fps 60 --method gvhmr --videos clips/serve_*.mp4
+python tools/lesson.py report --student s01
 
 # 3D復元（Modal GPU）→ 解析。詳細は backend/README.md
 modal run backend/reconstruct_sam3d.py --video videos/baseball/x.mp4 --out output_x
@@ -195,7 +200,7 @@ python -m analysis --joints out/joints.npy --fps 60 --domain golf_swing
 環境の再構築なしにクラウドGPUで復元し、結果をローカルへ返す。
 
 - 計算コスト: 約 $0.03〜0.04 / 本（約5円）
-- 待ち時間: 約10分（大half はコールドスタート。非同期利用のため許容）
+- 待ち時間: サーブ1本で約3分、5本を同時に流しても約3分（2026-12-24 実測）
 
 セットアップ手順は [backend/README.md](backend/README.md) を参照。
 
