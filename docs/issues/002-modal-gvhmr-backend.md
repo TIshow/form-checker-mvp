@@ -22,7 +22,7 @@ GitHub: [#2](https://github.com/TIshow/form-checker-mvp/issues/2)
 
 ## なぜ Modal か
 
-候補比較（[REDESIGN.md](../../REDESIGN.md) の議論より）:
+候補比較（[REDESIGN.md](../REDESIGN.md) の議論より）:
 
 | 候補 | 判断 |
 |---|---|

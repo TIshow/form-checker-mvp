@@ -13,14 +13,14 @@
 python tools/lesson.py add --student s01 --clips clips/0110      # 両方を同時に動かし、組み合わせて記録する
 ```
 
-`tools/lesson.py` が両方を呼び、[core/combine.py](../core/combine.py) が24関節1つ（`gs_joints.npy`）にする。
+`pipeline/reconstruction.py` が両方を呼び、[core/combine.py](../core/combine.py) が24関節1つ（`gs_joints.npy`）にする。
 同じフォルダに、それぞれの結果（`gv_*`・`s3_*`）も残る。`--method gvhmr` か `--method sam3d` で片方だけにもできる。
 なぜこの形にしたかと、測った差は [issue 021](../docs/issues/021-mvp-direction.md) の「復元の選び方」。
 有料にするときに済ませることも、同じ issue にまとめてある。
 
 2つを重ねるために、どちらにも同じものを渡す（`reconstruct(..., boxes=, lens_mm=)`）。
 
-- `boxes`: 人の枠（コマごと）。Mac の Vision で作る（`tools/find_strokes.py` の `person_boxes`）。渡すと、
+- `boxes`: 人の枠（コマごと）。Mac の Vision で作る（`pipeline/people.py` の `person_boxes`）。渡すと、
   どちらのファイルも人の検出を動かさない
 - `lens_mm`: 35mm 判に直したレンズの長さ。**スマホの1倍は 24**。渡さないと約 43mm と見なし、人が実際より遠く、
   奥行きも引き伸ばされる。レンズの分からない映像（放送など）だけ、渡さない
@@ -32,8 +32,8 @@ SAM 3D Body は**カメラ座標**だけを返すので、組み合わせた関�
 
 ```bash
 modal run backend/reconstruct_sam3d.py::explore                 # 初回。API と重みの在処を確認
-modal run backend/reconstruct_sam3d.py --video videos/baseball/x.mp4 --out output_x
-python -m analysis --joints output_x/s3_joints.npy --fps 24 --domain baseball_pitch
+modal run backend/reconstruct_sam3d.py --video videos/baseball/x.mp4 --out output/x_s3
+python -m analysis --joints output/x_s3/s3_joints.npy --fps 24 --domain baseball_pitch
 ```
 
 - 重みは `gemx-assets` Volume にある。名前は GEM-X だが **SAM 3D Body の本体なので消さない**。初回は `::fetch_checkpoints`
@@ -81,17 +81,16 @@ modal volume put gvhmr-assets \
 ## 実行
 
 ```bash
-modal run backend/reconstruct.py --video temp_my_serve.mp4
-# → gv_joints.npy / gv_pose.npz / レンダ動画 render_*.mp4 がカレントに返る
+modal run backend/reconstruct.py --video videos/tennis/serve.mp4 --out output/serve
+# → gv_joints.npy / gv_pose.npz / レンダ動画 render_*.mp4 が output/serve に返る
 
-python -m analysis --joints gv_joints.npy --fps 60 --save output
+python -m analysis --joints output/serve/gv_joints.npy --fps 60 --save output/serve
 ```
 
-ブラウザもセッション管理も不要。同じ関数を Web からも呼べる（下記）。
+**レッスンの動画は `modal run` ではなく `tools/lesson.py add` で流す。** 1つの起動の中で全部を同時に処理し
+（ストローク6本を、両方の手法で約5分）、済んだものは飛ばす。
 
-**複数本は `modal run` を並べず、`tools/lesson.py add --videos` で流す。** このファイルは Web の窓口を
-決まった名前で登録するので、同時に2つ起動すると「already in use」で落ちるものが出る。
-`lesson.py` は1つの起動の中で同時に処理する（ストローク6本を、両方の手法で約5分）。
+結果のファイルは、手法ごとに名前の頭が違う（`gv_` = GVHMR、`s3_` = SAM 3D Body、`gs_` = 組み合わせ）。
 
 ### 投げる前の2つの確認
 
@@ -120,23 +119,6 @@ python tools/camera_motion.py X.mp4 --start 4.8 --end 10.3
 
 カット切り替わりらしき時刻も出るので、切り出し範囲を決める目安になる。
 
-## Web エンドポイント（issue 003 フェーズA）
-
-ブラウザから使うための非同期HTTP。復元は約10分かかるため投入と取得を分ける。
-
-```bash
-modal deploy backend/reconstruct.py
-# 単一の ASGI アプリ（CORS 有効）にまとめてある
-# POST https://<workspace>--serve-api.modal.run/submit   {video_b64, name?, fps?} → {job_id}
-# GET  https://<workspace>--serve-api.modal.run/result?job_id=...  → {status, result?}
-#   status: pending / done(+result) / error
-```
-
-`result` の JSON は `analysis.analyze_json` の出力（metrics・feedback・
-3Dビューア用の joints (F,24,3)・up_axis）に、重ね合わせ動画と
-アバター用の `pose`（回転）を加えたもの。GPUを使うのは `run_job` の復元段だけで、
-指標導出は同コンテナ内の analysis（純numpy）が行う。
-
 ## アバター用の回転（issue #5）
 
 リターゲット（別キャラへ動きを移す）には関節**位置**ではなく**回転**が要る。
@@ -155,13 +137,10 @@ GVHMR の `smpl_params_global` がそれで、内訳は:
 
 | 要素 | 役割 |
 |---|---|
-| `image` | GVHMR環境（Python 3.10 / torch 2.3+cu121 / chumpy / turtleバグ除去）＋ analysis |
+| `image` | GVHMR環境（Python 3.10 / torch 2.3+cu121 / chumpy / turtleバグ除去）。`core/` は起動のたびに手元のものを載せる |
 | Volume `gvhmr-assets` | チェックポイント + body models。一度置けば毎回マウント |
 | `fetch_checkpoints()` | HuggingFace `ryanrudes/gvhmr` から4つのckptを取得（初回のみ） |
-| `_gvhmr()` | 共通ヘルパー。24関節（世界・カメラ）と回転を返す。人の枠を渡さなければ `demo.py -s` を動かし、レンダ動画も返す |
-| `reconstruct()` | CLI用。関節(.npy)・回転(.npz)を動画と共に返す（`modal run`） |
-| `run_job()` | Web用。復元 → `analysis.analyze_json` で指標JSONを返す |
-| `submit` / `result` | 非同期Webエンドポイント（投入 / 状態確認） |
+| `reconstruct()` | 24関節（世界・カメラ）と回転を返す。人の枠を渡さなければ `demo.py -s` を動かし、レンダ動画も返す |
 | `main()` | ローカルの動画を送り結果を引き戻す `modal run` の入口 |
 
 ## 注意

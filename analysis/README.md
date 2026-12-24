@@ -1,7 +1,16 @@
 # analysis — アプリ層
 
-[core/](../core/)（計測）と [domains/](../domains/)（競技）をつないで、
-返す形を決めるだけの薄い層。
+[core/](../core/)（計測）と [domains/](../domains/)（競技）をつないで、数字を意味にする層。
+動画や記録のファイルには触らない（それは [pipeline/](../pipeline/)）。
+
+| ファイル | 役割 |
+|---|---|
+| `__init__.py` | 1本の関節データ → 指標・改善点・画面に渡す JSON |
+| `__main__.py` | 上をコマンドで動かす（`python -m analysis`） |
+| `progress.py` | 前回との比較（下の節） |
+| `stats.py` | 2つの群の差が、偶然で説明できるかの検定 |
+| `lesson_coach.py` | レッスン1回ぶんの数字から、AIレポート（まとめ・直すところ・練習メニュー）を作る |
+| `coach.py` | 1本の解析に付ける改善点（ゴルフ・オペラ）。根拠表と、作法の検査はここにある |
 
 ```python
 import analysis

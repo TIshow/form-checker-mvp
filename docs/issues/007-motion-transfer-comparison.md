@@ -4,14 +4,14 @@ Status: Open
 Created: 2026-08-07
 GitHub: [#7](https://github.com/TIshow/form-checker-mvp/issues/7)
 関連: リターゲット基盤は [005](005-avatar-retargeting.md) / フェーズ検出は [001](001-contact-and-phase-detection.md) /
-[REDESIGN.md](../../REDESIGN.md) で最後に回していた「プロ比較」の具体化
+[REDESIGN.md](../REDESIGN.md) で最後に回していた「プロ比較」の具体化
 
 ---
 
 ## 背景: なぜプロ比較をやめたのか、そして何が変わったのか
 
 プロとの比較は「差が必ずしも欠点ではない」「体格が違えば同じ関節角度は再現できない」
-という理由で後回しにしていた（[REDESIGN.md](../../REDESIGN.md) P5）。
+という理由で後回しにしていた（[REDESIGN.md](../REDESIGN.md) P5）。
 
 **[005](005-avatar-retargeting.md) のリターゲットが、この問題の解になる。**
 アバター再生は遊びとして作ったが、実際には**体格差を吸収する技術**そのものだった。

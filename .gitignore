@@ -10,8 +10,7 @@ __pycache__/
 *.mov
 *.npy
 *.npz
-output*/
-web/result_sample.json
+output/
 web/avatar/
 *.log
 web/data/

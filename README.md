@@ -113,19 +113,21 @@ python tools/camera_motion.py X.mp4        # 静止なら 0.0%/秒 前後
 ## リポジトリ構成
 
 ```
-REDESIGN.md    設計方針・技術選定・ロードマップ
-backend/       3D復元を Modal のサーバーレスGPUで実行。両方を動かして core/combine.py で1つにする
+backend/       3D復元を、クラウド（Modal）の GPU で動かす
   reconstruct.py       GVHMR — 奥行きと、動きの滑らかさ
   reconstruct_sam3d.py SAM 3D Body + MHR — 画面の上の位置と、体の表面
-videos/        元動画の置き場（中身は git に入らない）。解析前の確認手順はここの README
 core/          競技に依存しない計測（純numpy / GPU不要）
   skeleton.py    SMPL 24関節の定義・体節質量比
   geometry.py    幾何ユーティリティ
   kinematics.py  重心・床・関節角・捻転・手の向き・連鎖
-  anchor.py      映像で止まっている足を、3Dでも止める（表示用）
-  surface.py     体の表面（ポリゴン）を、床の上に置いて見せる（表示用）
-  convert.py     他の骨格 → SMPL24（SAM 3D Body の MHR）
   combine.py     GVHMR と SAM 3D Body を1つの24関節にする
+  convert.py     他の骨格 → SMPL24（SAM 3D Body の MHR）
+  filter.py      動きをならす。カメラの傾きを直す
+  surface.py     体の表面（ポリゴン）を、床の上に置く（表示用）
+  feet.py        映像で止まっている足を、3Dでも止める（表示用）
+  anchor.py      足の高さだけを頼りに、接地した足を止める（表示用）
+  audio.py       声の大きさ・響き（オペラ）
+  plot.py        重心の高さのグラフ
 domains/       競技ごとの局面・指標・判定
   base.py           ドメインの型。Tier A/B/C と連鎖の判定（全競技共通）
   tennis_serve.py   テニス サーブ — 実装済み
@@ -135,37 +137,59 @@ domains/       競技ごとの局面・指標・判定
   baseball_swing.py 野球 打撃    — 指標のみ。接地・インパクト（手の最速で代用）
   opera_posture.py  オペラ 姿勢  — 指標のみ。声は core/audio.py
   *_evidence.py     根拠表（テニスのフォア・ゴルフ・オペラ）。LLM に渡す唯一の文献
-analysis/      アプリ層。core と domains をつなぐ薄い層 + CLI
+analysis/      数字を意味にする。1本の解析（python -m analysis）、前回との比較、AIの文章
   progress.py     前回との比較
+  stats.py        2つの群の差が、偶然で説明できるかの検定
   lesson_coach.py レッスンのAIレポート（まとめ・直すところ・練習メニュー）
   coach.py        1本の解析に付ける改善点（ゴルフ・オペラ）
-web/           ブラウザで見る（配信は web/devserver.py）
-  clip.html      1本を見る — 元動画と3D骨格を同期表示。競技を問わない。人に見せる画面
-  index.html     単体解析 — 動画を投げて結果を見る（GVHMR の Web API）
+pipeline/      動画から、記録・レポート・ページのデータまでの流れ
+  strokes.py        ラリーの動画から、1人の打球を見つけて切り出す（Mac 専用）
+  serves.py         長い動画から、サーブを見つけて切り出す
+  people.py         映像の中の人の姿勢と枠（Mac の Vision。pose2d.swift）
+  reconstruction.py 2つの復元をクラウドで動かし、組み合わせて保存する
+  records.py        レッスンの記録（lessons/）
+  report.py         生徒に渡すレポートのデータ
+  side_by_side.py   お手本と横に並べるページのデータ
+  camera.py         カメラが動いていないかを調べる
+  video.py          動画の情報を読む・切る・縮める
+  files.py          データの置き場所と、JSON の書き方
+tools/         コマンド。引数を読んで pipeline/ などを呼ぶ。互いには読み込まない
+  find_strokes.py   ラリーの動画から1人の打球を見つけ、1本ずつ切り出す
+  find_serves.py    長い動画からサーブを見つけ、1本ずつ切り出す
+  lesson.py         レッスンの記録（復元もここから）と、前回との比較レポート（report.html）
+  compare_lesson.py レッスンの打球とお手本を横に並べる（compare.html）
+  coach.py          測った数字と根拠表から、LLM に文章を書かせる（AIレポート）
+  unslow.py         同じ絵を並べて遅くしたスロー動画を、撮ったときの速さに戻す
+  make_clip.py      1本を見るページのデータ（clip.html）
+  make_compare.py   サーブ2本を並べるデータ（compare.html。GVHMR だけの復元を使う）
+  make_session.py   たくさん打った日のまとめ（session.html。ばらつき・結果との関係）
+  camera_motion.py  カメラが動いていないか（動くと世界座標が壊れる）
+  videoinfo.py      動画の実fps（コンテナ上の再生レート）を読む
+  estimate_fps.py   空中の重心の落ち方から実fpsを推定（スロー動画用）
+  golf_step_report.py ゴルフの復元結果を、変更の前後で同じ物差しで並べる
+web/           ブラウザで見る（配信は web/devserver.py）。詳細は web/README.md
+  index.html     一覧 — いま開けるページ
   compare.html   お手本と横に並べる — 映像・3D・数字・AIレポート。描き込みもできる
   report.html    生徒に渡すレポート — AIのまとめと練習メニュー、前回との比較。印刷できる
-  session.html   多数本   — 1回の練習をまとめて見る（ばらつき・時系列）
-  skeleton.js    3D骨格の表示。compare/clip/session が共有
-  surface.js     体の表面（ポリゴン）の表示
-  drawing.js     描き込み
-  coach.js       AIレポートの表示。compare/report が共有
-  avatar.js      VRMへのリターゲット
-tests/         合成サーブデータによる検証
-tools/         補助スクリプト
-  videoinfo.py     動画の実fps（コンテナ上の再生レート）を読む
-  estimate_fps.py  空中の重心の落ち方から実fpsを推定（スロー動画用）
-  camera_motion.py カメラが動いていないか（動くと世界座標が壊れる）
-  find_strokes.py  ラリーの動画から1人の打球を見つけ、1本ずつ切り出す（Mac 専用。pose2d.swift を使う）
-  find_serves.py   長い動画からサーブ区間を見つけ、1本ずつ切り出す
-  make_clip.py     clip.html 用のデータ生成（元動画も縮小して同梱）
-  compare_lesson.py レッスンの打球とお手本を並べるデータ生成（compare.html）
-  unslow.py        同じ絵を並べて遅くしたスロー動画を、撮ったときの速さに戻す
-  make_compare.py  サーブ2本を並べるデータ生成（compare.html。GVHMR の復元を使う）
-  make_session.py  多数本をまとめて集計（ばらつき・結果との関係）
-  golf_step_report.py ゴルフの復元結果を、変更の前後で同じ物差しで並べる
-  lesson.py        レッスンの記録と、前回との比較レポート（report.html）
-  coach.py         測った数字と根拠表から、LLM に文章を書かせる（AIレポート）
+  clip.html      1本を見る — 元動画と3D骨格を同期表示。競技を問わない
+  session.html   たくさん打った日のまとめ
+tests/         合成した動きによる検証（pytest）
+docs/          設計の理由（REDESIGN.md）と、作業ごとの記録（issues/）
 ```
+
+次のフォルダは手元だけにあり、git に入らない。
+
+```
+videos/        元動画。解析前の確認手順は videos/README.md
+clips/         切り出した1本ごとの動画
+lessons/       レッスンの記録（生徒の記号 / 日付 / 打ち方と撮る向き）。3D復元の結果もここ
+output/        レッスン以外の復元の結果（1本につき1フォルダ）
+web/data/      ページが読むデータ
+web/avatar/    アバターのモデル
+```
+
+動画からページまでの流れは `pipeline/` にあり、`tools/` のコマンドはそれを呼ぶだけ。
+アップロードの画面を作るときも、同じ関数を呼べばよい。
 
 GVHMR が非商用だった間に代替を3つ評価し、GEM-X・TRAM は撤去した。**いまは GVHMR と SAM 3D Body を
 両方動かし、組み合わせて使う**（2026-12-25。[issue 021](docs/issues/021-mvp-direction.md) の「復元の選び方」）。
@@ -179,47 +203,68 @@ GVHMR が非商用だった間に代替を3つ評価し、GEM-X・TRAM は撤去
 保存・比較・表示で、競技ごとに違うのは局面・指標・判定だけ
 （[issue 011](docs/issues/011-commercial-architecture.md)）。
 
+## 準備
+
 ```bash
-uv venv && uv pip install -e ".[dev]"
+uv venv && uv pip install -e ".[dev,video,cloud]"
+modal setup   # はじめに1回だけ。3D復元を動かすクラウドにサインインする（重みの準備は backend/README.md）
 pytest
+```
 
-# 動画の実fpsを確認（時間の指標はすべてこの値に依存する）
-python tools/videoinfo.py temp_my_serve.mp4
+## レッスンで使う
 
-# テニスのレッスン（ストローク）: 切り出し → 復元と記録 → 前回との比較。撮り方とサーブの手順は --help
+新しい動画でも、毎回この順に流すだけ。人が決めるのは、本人の打球を選ぶことと、次回までのテーマ。
+待つのは3D復元で、打球6本なら約5分。撮り方は `python tools/find_strokes.py --help`、サーブの手順は
+`python tools/lesson.py --help`。
+
+```bash
+# 1. ラリーの動画から、打球を1本ずつ切り出す（Mac だけ）。一覧 clips/0110/sheet.jpg ができる
 python tools/find_strokes.py rally.MOV --view side --hand right --out clips/0110
-python tools/lesson.py add --student s01 --clips clips/0110 --focus shoulder_turn_deg
+
+# 2. 3Dにして記録する。--drop は、一覧を見て外す番号。--focus は、次回に比べるテーマ（1つ）
+python tools/lesson.py add --student s01 --clips clips/0110 --drop 3,7 --focus shoulder_turn_deg
+
+# 3. お手本と横に並べる（スロー動画なら、先に tools/unslow.py）。--ref-contact は、お手本の打点の時刻（秒）
+python tools/compare_lesson.py --lesson s01/2027-01-10/tennis_forehand-side --clips clips/0110 \
+    --ref output/ref/forehand.mp4 --ref-label お手本 --ref-contact 1.30 --name forehand
+
+# 4. AIレポートを付ける（並べたページと、生徒に渡すレポートの両方）。論文の裏づけが付くのは、テニスではフォアハンドだけ
+python tools/coach.py --compare forehand --about "初級者"
+
+# 5. 生徒に渡すレポートを作る。2回目からは、前回との比較が付く
 python tools/lesson.py report --student s01
 
-# お手本と横に並べる（スロー動画なら、先に tools/unslow.py）。--ref-contact は、お手本の打点の時刻（秒）
-python tools/compare_lesson.py --lesson s01/2027-01-10/tennis_forehand-side --clips clips/0110 \
-    --ref output_ref/forehand.mp4 --ref-label お手本 --ref-contact 1.30 --name forehand
+# 見る
+python web/devserver.py   # → http://127.0.0.1:8123/ に、いま開けるページの一覧が出る
+```
 
-# AIレポートを付ける（並べたページと、生徒に渡すレポートの両方）。はじめに1回だけ、サインインする
+4 には、はじめに1回だけサインインが要る。飛ばしても、ほかはすべて動く。
+
+```bash
 uv pip install -e ".[coach]"
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
-python tools/coach.py --compare forehand --about "初級者"
-python tools/lesson.py report --student s01
+```
 
-# 3D復元（Modal GPU）→ 解析。詳細は backend/README.md
-modal run backend/reconstruct_sam3d.py --video videos/baseball/x.mp4 --out output_x
-python -m analysis --joints output_x/s3_joints.npy --fps 24 --domain baseball_pitch
+## 1本だけ解析する（競技を問わない）
+
+```bash
+# 動画の実fpsを確認（時間の指標はすべてこの値に依存する）
+python tools/videoinfo.py videos/baseball/x.mp4
+
+# 3D復元（クラウドの GPU）→ 解析。競技の一覧は python -m analysis --list
+modal run backend/reconstruct_sam3d.py --video videos/baseball/x.mp4 --out output/x_s3
+python -m analysis --joints output/x_s3/s3_joints.npy --fps 24 --domain baseball_pitch
 
 # 人に見せる（元動画＋3D骨格＋計測値）
-python tools/make_clip.py --joints output_x/s3_joints.npy --fps 24 \
+python tools/make_clip.py --name x --joints output/x_s3/s3_joints.npy --fps 24 \
     --domain baseball_pitch --video videos/baseball/x.mp4 --label "投球フォーム解析"
-python web/devserver.py   # → http://127.0.0.1:8123/clip.html
-
-# 競技を指定する（既定はテニスのサーブ）
-python -m analysis --list
-python -m analysis --joints out/joints.npy --fps 60 --domain golf_swing
 ```
 
 ## 実行環境について
 
 3Dモデルの推論には **NVIDIA GPU が必要**（Apple Silicon では動かない）。
-**Modal のサーバーレスGPU（T4）**で実行する。`modal run` の1コマンドで、
-環境の再構築なしにクラウドGPUで復元し、結果をローカルへ返す。
+**Modal のサーバーレスGPU**（GVHMR は T4、SAM 3D Body は L4）で実行する。1つのコマンドで、
+環境の再構築なしにクラウドGPUで復元し、結果を手元へ返す。
 
 - 計算コスト: ストローク（約110コマ）は1本 約 $0.07、サーブ（約200コマ）は1本 約 $0.10。2つの復元を合わせた実費
 - 待ち時間: ストローク6本を同時に流して約5分（2026-12-25 実測）

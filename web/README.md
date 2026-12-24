@@ -1,44 +1,24 @@
-# web — フロントエンド
-
-issue #3 フェーズB。まず**単一HTMLのプロトタイプ**で動きを固め、後で Next.js/Vercel に載せ替える方針（B→A）。
-
-## `index.html`（プロトタイプ）
-
-1画面で完結する。依存は Three.js（CDN）のみ。
-
-- 動画アップロード ＋ fps 入力
-- Modal の Web API へ base64 で投入 → 5秒間隔でポーリング（「解析中… N秒」）
-- 結果表示:
-  - **コーチング文**（フィードバックを最大2件）
-  - **主要数値**（沈み込み・打点・伸び切るまでの時間・膝角・打点タイミング・肘角）
-  - **3Dビューア**（Three.js で骨格を自由視点。オレンジ=沈み込み、赤=打点）
-  - **重ね合わせ動画**（左:元動画+3Dメッシュ / 右:別角度の3D）
-  - **描き込み**（回転/描き込みモード切替。静止フレームに指・ペンで注釈。色4色+消去。
-    コーチがiPad等で生徒に説明する用途。pointer eventsでタッチ対応）
-  - **アバター再生**（VRMに動きを移して表示。🧍/🦴 で切替。[issue 005](../docs/issues/005-avatar-retargeting.md)）
-  - fps<60 のとき「キネティックチェーンは判定不可」を明示
-
-バックエンドは `https://<workspace>--serve-api.modal.run`（[../backend/](../backend/)）。
-
-## ローカルで動かす
+# web — ブラウザで見る画面
 
 ```bash
-# サンプル結果を生成（自分のサーブの保存済み関節から）
-python -c "import json,numpy as np,analysis; \
-  json.dump(analysis.analyze_json(np.load('output/gv_joints.npy'),30.0), \
-  open('web/result_sample.json','w'), ensure_ascii=False)"
-
-# 配信して開く（file:// では fetch が制限されるため）
-python web/devserver.py
-# → http://127.0.0.1:8123/index.html
-#   「(サンプル結果を読み込む)」で 3Dビューア等をオフライン確認できる
+python web/devserver.py   # → http://127.0.0.1:8123/ に、いま開けるページの一覧が出る
 ```
 
-`result_sample.json` は生成物（自分のサーブ由来）なので gitignore 済み。
+| ページ | 見るもの | データを作るコマンド |
+|---|---|---|
+| `index.html` | 一覧。`web/data/` にあるものから、開けるページを並べる | なし（`devserver.py` がその場で調べる） |
+| `compare.html` | お手本と横に並べる | `tools/compare_lesson.py`、`tools/make_compare.py` |
+| `report.html` | 生徒に渡すレポート | `tools/lesson.py report` |
+| `clip.html` | 1本を見る（競技を問わない） | `tools/make_clip.py` |
+| `session.html` | たくさん打った日のまとめ | `tools/make_session.py` |
+
+ページが共有する部品: `skeleton.js`（骨格）、`surface.js`（体の表面）、`drawing.js`（描き込み）、
+`coach.js`（AIレポート）、`avatar.js`（アバター）。
+
+データ（`web/data/`）とアバター（`web/avatar/`）は手元だけにあり、git に入らない。
 
 `devserver.py` は `Cache-Control: no-store` を返す。標準の `http.server` だと
-ブラウザが古い `index.html` / `avatar.js` を掴んだままになり、
-「直したのに変わらない」という誤解を生むため。
+ブラウザが古いファイルを掴んだままになり、「直したのに変わらない」という誤解を生むため。
 
 ## `compare.html` — お手本と横に並べる
 
@@ -63,8 +43,7 @@ python web/devserver.py
   時間と速さは並べない
 - **お手本の映像は、自分で見るためのもの。** 生徒に渡すレポートには入れない
 
-ファイルの分担: `compare.js`（ページ本体）、`drawing.js`（描き込み）、`surface.js`（体の表面）、
-`skeleton.js`（骨格）、`coach.js`（AIレポート）。作り方は、それぞれの道具の `--help` にある。
+ページ本体は `compare.js`。作り方は、それぞれの道具の `--help` にある。
 
 ## `report.html` — 前回との比較レポート（issue 021）
 
@@ -113,7 +92,7 @@ three がキャンバスに px 幅を書き込み、それがグリッド列を�
 ```bash
 python tools/make_session.py \
   --recon ~/.../recon --labels ~/.../clips/labels.csv \
-  --fps 60 --out web/data/session.json
+  --fps 60
 ```
 
 骨格は1本ずつ `web/data/serves/serve_NN.json` に分けてある。42本ぶんを1つに
@@ -134,21 +113,14 @@ SMPL の**回転**を VRM に移す。位置ではなく回転を使うのは、
 VRM は `web/avatar/avatar.vrm` に置く（gitignore 済み。ライセンスは各自のモデルに従う）。
 ラケットは**追跡していない飾り**で、前腕の延長方向に固定しているだけ。
 
-## 既知の限界・次（→ フェーズ B の Vercel 化 = ユーザーの言う "A"）
-
-- **動画は base64 で投入**している。将来は multipart / 署名付きアップロードに
-- Modal の URL を直書き。Vercel 化時は環境変数 or API プロキシに
-- 3Dビューアは**骨格のみ**（フルメッシュは reconstruct が頂点を返す拡張が必要）
-- 元動画への骨格オーバーレイ、履歴、認証はスコープ外（別issue）
-
-## clip.html — 1本を見る（競技を問わない）
+## `clip.html` — 1本を見る（競技を問わない）
 
 元動画と3D骨格を並べ、フレームを同期させる。局面のボタンで飛べる。
 指標のラベルと向きの説明は各ドメインの `metric_labels` から来るので、
 競技を足しても HTML は触らない。
 
 ```bash
-python tools/make_clip.py --joints output_pitch_s3/s3_joints.npy --fps 24 \
+python tools/make_clip.py --joints output/pitch_s3/s3_joints.npy --fps 24 \
     --domain baseball_pitch --video videos/baseball/x.mp4 --label "投球フォーム解析"
 python web/devserver.py   # → http://127.0.0.1:8123/clip.html
 ```
@@ -178,20 +150,20 @@ python tools/make_clip.py --name stroke_fore --domain tennis_forehand --view beh
 
 ```bash
 python tools/make_clip.py --name batting --domain baseball_swing \
-    --joints output_bat_s3/s3_joints_3-9s.npy --fps 240 --playback-fps 24 --start 3.0 \
+    --joints output/bat_s3/s3_joints_3-9s.npy --fps 240 --playback-fps 24 --start 3.0 \
     --smooth-to-fps 30 --video videos/baseball/batting_form.mp4 --label "バッティングフォーム解析"
 # → http://127.0.0.1:8123/clip.html?clip=batting
 
 python tools/make_clip.py --name opera --domain opera_posture \
-    --joints output_opera_s3/s3_joints.npy --fps 30 --smooth-to-fps 10 \
+    --joints output/opera_s3/s3_joints.npy --fps 30 --smooth-to-fps 10 \
     --video videos/opera/opera_form.mp4 --label "発声姿勢の解析" \
     --f0-range 300:1100        # 伴奏入りなので F0 は歌手の声域に絞る（issue 013）
 # → http://127.0.0.1:8123/clip.html?clip=opera
 # GVHMR だけの結果と並べる
 python tools/make_clip.py --name opera_gvhmr --domain opera_posture --no-anchor \
-    --joints output_opera/gv_joints.npy --fps 30 --smooth-to-fps 10 \
+    --joints output/opera/gv_joints.npy --fps 30 --smooth-to-fps 10 \
     --video videos/opera/opera_form.mp4 --label "発声姿勢の解析（GVHMR・確認用）" \
-    --render "GVHMR メッシュ=output_opera/render_1_incam.mp4" --render "世界座標=output_opera/render_2_global.mp4"
+    --render "GVHMR メッシュ=output/opera/render_1_incam.mp4" --render "世界座標=output/opera/render_2_global.mp4"
 # → http://127.0.0.1:8123/clip.html?clip=opera_gvhmr
 # オペラは既定で音声（声量・SPR・F0）を同梱し、スクラブの下に帯で描く。--no-audio で外せる
 
@@ -208,7 +180,7 @@ GVHMR より 1.5〜3倍大きく出る。人と比べるなら同じ手法どう
 GVHMR の座標もカメラと揃うと分かったので（上の `report.html` の節）、`s3_` と同じ方法に
 置き換えられる。まだしていない。
 
-カメラ空間の復元（`gs_`・`s3_`）では**接地足の固定が既定でオン**（`core/anchor.py`）。
+カメラ空間の復元（`gs_`・`s3_`）では**接地足の固定が既定でオン**（`core/anchor.py`。`--tripod` を付けると `core/feet.py`）。
 これが無いと体が床の上を滑って見える。`--no-anchor` で切れる。
 
 見せる結果は、両方を組み合わせた `gs_joints.npy` で作る（`tools/lesson.py` が作る。

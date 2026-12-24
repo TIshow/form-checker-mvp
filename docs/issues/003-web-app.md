@@ -3,6 +3,11 @@
 Status: Open
 Created: 2026-07-25
 GitHub: [#3](https://github.com/TIshow/form-checker-mvp/issues/3)
+
+> **2026-12-25**: 下のフェーズ A と B-1 で作った窓口と試作の画面（サーブ1本・GVHMR だけ）は、コードから外した
+> （[022](022-code-cleanup.md)。git の履歴には残る）。いまの流れは `pipeline/` にあるので、アップロードの画面は、
+> それを呼ぶ形で作り直す。`web/index.html` は、いま開けるページの一覧になった。
+
 関連: バックエンドは [002](002-modal-gvhmr-backend.md) の Modal 関数を使う / 指標は [analysis/](../../analysis/)
 
 ---
@@ -62,7 +67,7 @@ CLI（`modal run` → `python -m analysis`）でエンドツーエンドが通�
 
 ### フェーズ B: フロント（B→A: まず単一HTML、次に Vercel）
 
-**B-1 単一HTMLプロトタイプ ✅ 完了 2026-07-25**（[../../web/index.html](../../web/index.html)）
+**B-1 単一HTMLプロトタイプ ✅ 完了 2026-07-25**（撤去済み。冒頭の注）
 - [x] アップロードUI（fps 入力を含む）
 - [x] 「解析中…」の進捗表示（5秒間隔ポーリング）
 - [x] 結果画面: コーチング文＋主要数値（生グラフは主役にしない）

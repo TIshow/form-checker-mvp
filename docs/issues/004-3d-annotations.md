@@ -3,7 +3,7 @@
 Status: Open
 Created: 2026-07-26
 GitHub: [#4](https://github.com/TIshow/form-checker-mvp/issues/4)
-関連: 現状の描き込みは [../../web/index.html](../../web/index.html) の2Dオーバーレイ / 3Dビューアは issue [003](003-web-app.md)
+関連: 現状の描き込みは [../../web/drawing.js](../../web/drawing.js)（`compare.html`）の2Dオーバーレイ / 3Dビューアは issue [003](003-web-app.md)
 
 ---
 
