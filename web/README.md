@@ -203,8 +203,8 @@ GVHMR より 1.5〜3倍大きく出る。人と比べるなら同じ手法どう
 カメラ空間の復元（`s3_`）では**接地足の固定が既定でオン**（`core/anchor.py`）。
 これが無いと体が床の上を滑って見える。`--no-anchor` で切れる。
 
-見せる結果は **SAM 3D Body**（`s3_joints.npy`）で作ること。GVHMR は非商用なので
-社内の検証に留める（[backend/README.md](../backend/README.md)）。
+見せる結果は **SAM 3D Body**（`s3_joints.npy`）で作ること。GVHMR は
+登録・SMPL・YOLOv8 の対応が済むまで社内の検証に留める（[backend/README.md](../backend/README.md)）。
 
 ## 改善点（生成AI・根拠付き）を付ける
 

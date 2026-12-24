@@ -64,7 +64,7 @@ YOLO(人物検出) と ViTPose(2D姿勢) を使っており、2Dは3Dの材料�
 
 ### ① 3D人体復元 — 出荷は SAM 3D Body、基準は GVHMR
 
-**2026-09-20 に役割を分けた。** GVHMR は非商用ライセンスで製品にできない。
+**2026-09-20 に役割を分けた。** GVHMR は当時非商用ライセンスで製品にできなかった（2026-12 に条件付きで可。issue 009 冒頭）。
 商用可の SAM 3D Body + MHR（Meta, CVPR 2026）が野球の投球で GVHMR と
 リリースフレーム一致・目視一致を出したので、こちらを出荷用にする
 （[issue 009](docs/issues/009-licensing-for-productization.md)）。

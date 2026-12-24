@@ -1,7 +1,36 @@
-# Issue 009: 製品化のライセンス制約（GVHMR と SMPL が非商用）
+# Issue 009: 製品化のライセンス制約（GVHMR は条件付きで可に。残りは SMPL と YOLOv8）
 
-Status: Open
+Status: Open（登録・SMPL・YOLOv8 の3つが残る）
 作成: 2026-08-08
+
+## 2026-12-24 更新: GVHMR が条件付きで商用可になった
+
+著者（Xiaowei 氏）に照会し「用途は対象範囲に入るとみられる。更新後の LICENSE を参照し
+登録を済ませれば、承認も費用も不要。SMPL / SMPL-X は別途」と返信があった。
+LICENSE 原文も確認した（Project Registration License v1.0、2026-12-14 の
+[`07baa88`](https://github.com/zju3dv/GVHMR/blob/07baa88d928103957f43689edb19abf5a8fba2f5/LICENSE)）。
+**下の 2026-08-08 時点の記述（GVHMR は非商用）は、この節で上書きする。**
+
+| 条件 | 原文 | うちへの影響 |
+|---|---|---|
+| 用途 | "primary purpose ... is to improve human health, promote physical activity or enhance quality of life" | テニス・ゴルフ・野球は例示の sports training に当たる |
+| 対象外 | "general-purpose motion capture services and animation production for entertainment" | 汎用の姿勢推定 API や、アバター動画の制作としては売れない |
+| **登録** | "requires registration **before work with the Software begins**" | 商用案件は検証段階から登録が要る。別の製品は別々に登録 |
+| 再配布 | 著作権表示と LICENSE を同梱 | — |
+| 特許・保証 | 特許の許諾なし、無保証 | — |
+
+**オペラは例示に無い。** "enhance quality of life" で読める余地はあるが、返信が
+オペラを含む照会への回答かは記録に無い。登録の用途欄に明記し、著者に一言確認する。
+
+### 商用で使う前に残っていること
+
+1. **登録**（無料）: 上の LICENSE にあるフォーム。競技ごとに製品が別なら別登録
+2. **SMPL / SMPL-X の商用ライセンス**（有償）: `backend/reconstruct.py` は両方の
+   モデルファイルを読み込む。GVHMR の許諾には含まれない。窓口は Meshcapade
+3. **YOLOv8 の差し替え**（無料）: AGPL-3.0。GVHMR のデモが人物検出に使っている。
+   YOLOX なら SAM 3D Body 側で実績がある
+
+3つとも済むまで、**先方に見せる結果は SAM 3D Body のまま**にする。
 
 ## なぜ今これを書くか
 
@@ -14,7 +43,7 @@ Status: Open
 
 | 部品 | 役割 | ライセンス | 商用 |
 |---|---|---|---|
-| **GVHMR** | 世界座標の3D復元 | 独自（非商用） | ✗ 個別許諾 |
+| **GVHMR** | 世界座標の3D復元 | 独自（当時は非商用。2026-12-14 から PRL v1.0） | △ 用途限定・要登録（冒頭） |
 | **SMPL / SMPL-X** | 人体モデル | MPI 学術ライセンス | ✗ 別途商用契約 |
 | **YOLOv8** (Ultralytics) | 人物検出 | AGPL-3.0 | △ 公開 or 有償 |
 | HMR2 (4D-Humans) | 体の回帰 | MIT | ○ |
@@ -312,7 +341,7 @@ TRAM は世界座標の**原点の置き方が GVHMR と違う**（床を y≈0 
 | | ライセンス | 動作の再現 | 役割 |
 |---|---|---|---|
 | **SAM 3D Body + MHR** | **SAM License + Apache-2.0（商用可）** | ○ GVHMR とほぼ一致 | **出荷用** |
-| **GVHMR** | 非商用 | ◎ | **基準。検証にだけ使う** |
+| **GVHMR** | PRL v1.0（用途限定・要登録。SMPL は別） | ◎ | **基準。登録・SMPL・YOLOv8 が済めば出荷候補** |
 | GEM-X | Apache-2.0 | ✗ サーブで動作が崩れる | 評価記録。SAM 3D Body の重みの供給元 |
 | TRAM | MIT（SMPL 依存） | △ | 評価記録 |
 | WHAM | MIT | 未評価 | — |
@@ -334,7 +363,7 @@ SAM 3D Body が通ったので、下の 1 と 3 は**不要になった**。残�
 **GEM-X の評価を最優先にする。** 通れば以下の交渉は全部不要になり、
 通らなければ以下に戻る。（→ GEM-X は落ち、代わりに SAM 3D Body が通った）
 
-### 1. GVHMR の商用可否を当たる（費用ゼロ）
+### 1. GVHMR の商用可否を当たる（費用ゼロ）→ ✅ 2026-12-24 回答あり（冒頭）
 `xwzhou@zju.edu.cn` に照会する。**ここが一番読めない**（大学研究室の裁量で、
 可否も条件も事前に分からない）。GEM-X が使えなかった場合の退避先なので、
 返事に時間がかかることを見込んで早めに出しておくのはあり。

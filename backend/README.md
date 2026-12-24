@@ -5,7 +5,7 @@
 | ファイル | 手法 | ライセンス | 役割 |
 |---|---|---|---|
 | `reconstruct_sam3d.py` | **SAM 3D Body + MHR** | SAM License（商用可）+ Apache-2.0 | **出荷用。** 人に見せる結果はこれで作る |
-| `reconstruct.py` | GVHMR | **非商用** | **基準。** 検証・突き合わせにだけ使う。外に出さない |
+| `reconstruct.py` | GVHMR | PRL v1.0（用途限定・要登録）+ **SMPL / SMPL-X（商用は有償）** + YOLOv8（AGPL） | **基準。** 3つの対応が済むまで外に出さない（issue 009 冒頭） |
 | `reconstruct_gemx.py` | GEM-X | Apache-2.0 + NVIDIA Open Model | 上流のデモを**手を入れずに**そのまま走らせる。ゴルフはここから 0 で積み上げ直す（issue 018）。SAM 3D Body のイメージと重みの供給元でもある |
 | `reconstruct_tram.py` | TRAM | MIT（SMPL 依存） | 評価記録 |
 
@@ -13,13 +13,14 @@
 
 ```
 出荷   SAM 3D Body + MHR   商用可。デモ・納品・比較画面はすべてこれ
-基準   GVHMR               非商用。研究・検証の範囲でのみ使い、成果物に混ぜない
+基準   GVHMR               登録・SMPL・YOLOv8 の対応が済むまで、成果物に混ぜない
 ```
 
 GVHMR は重力を推定した世界座標を返すので、**カメラの傾きや接地フレームを
 突き合わせる基準**として価値がある（放送カメラの傾き 1.4° はこれで逆算した）。
-ただしライセンスが `educational, research and non-profit purposes only` なので、
-**先方に見せる画面・送る動画には一切使わない**。
+GVHMR 本体は 2026-12 に条件付きで商用可になったが、登録と、SMPL / SMPL-X・YOLOv8 の
+対応が残っている。済むまでは**先方に見せる画面・送る動画には使わない**
+（[issue 009](../docs/issues/009-licensing-for-productization.md) 冒頭）。
 
 SAM 3D Body は単一画像モデルで**カメラ空間**を返す。世界座標が無いので、
 三脚固定の素材で床を1回決める前提（[issue 011 §2](../docs/issues/011-commercial-architecture.md)）。

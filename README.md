@@ -125,7 +125,7 @@ python tools/camera_motion.py X.mp4        # 静止なら 0.0%/秒 前後
 REDESIGN.md    設計方針・技術選定・ロードマップ
 backend/       3D復元を Modal のサーバーレスGPUで実行。4系統が並行して動く
   reconstruct_sam3d.py SAM 3D Body + MHR — 出荷用。商用可。人に見せる結果はこれ
-  reconstruct.py       GVHMR  — 基準。非商用。検証・突き合わせにだけ使う
+  reconstruct.py       GVHMR  — 基準。商用は登録・SMPL・YOLOv8 の対応後（issue 009）
   reconstruct_gemx.py  GEM-X  — 評価記録。SAM 3D Body のイメージ・重みの供給元
   reconstruct_tram.py  TRAM   — 評価記録
 videos/        元動画の置き場（中身は git に入らない）。解析前の確認手順はここの README
@@ -163,13 +163,13 @@ tools/         補助スクリプト
   compare_backends.py 復元手法を同じ物差しで比べる
 ```
 
-復元手法が4系統あるのは、**GVHMR が非商用ライセンス**で製品化できないため。
+復元手法が4系統あるのは、**GVHMR が非商用ライセンス**だったため（2026-12 に条件付きで商用可になった）。
 商用可能な代替を3つ評価し、**SAM 3D Body + MHR が GVHMR とほぼ一致した**
 （[issue 009](docs/issues/009-licensing-for-productization.md)）。
 
 ```
 出荷   SAM 3D Body + MHR   商用可。デモ・納品・比較画面はすべてこれ
-基準   GVHMR               非商用。検証にだけ使い、成果物に混ぜない
+基準   GVHMR               登録・SMPL・YOLOv8 の対応が済むまで検証用。成果物に混ぜない
 ```
 
 3D復元は GPU が要るため Modal 上で実行して**24関節**を返し、その関節から

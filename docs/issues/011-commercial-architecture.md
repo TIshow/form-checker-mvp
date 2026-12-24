@@ -256,7 +256,7 @@ SMPL も H36M も要らず、ライセンス問題が構造的に消滅する。
    Apache-2.0。詳細は [009](009-licensing-for-productization.md)。
    **以後、人に見せる結果は SAM 3D Body で作り、GVHMR は検証の基準にだけ使う。**
 
-**8. GVHMR に商用照会**（0円・並行）`xwzhou@zju.edu.cn`
+**8. ~~GVHMR に商用照会~~** ✅ 2026-12-24 条件付きで可（要登録、SMPL は別途）。残作業は [009](009-licensing-for-productization.md) 冒頭
 
 ### なぜ 1〜3 が先頭なのか
 
