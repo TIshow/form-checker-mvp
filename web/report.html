@@ -38,10 +38,17 @@
   #printed { display:none; white-space:pre-wrap; }
   @media (max-width:560px) { .poses { grid-template-columns:repeat(2,minmax(0,1fr)); } }
   @media print {
-    @page { size:A4; margin:12mm; }
+    @page { size:A4; margin:10mm; }
     body { background:#fff; font-size:12px; } main { padding:0; max-width:none; }
-    section { break-inside:avoid; margin-top:10px; padding:12px; } button, textarea { display:none; }
-    #printed { display:block; } .poses { grid-template-columns:repeat(4,minmax(0,1fr)); }
+    section { break-inside:avoid; margin-top:8px; padding:10px 12px; } button, textarea { display:none; }
+    #printed { display:block; min-height:4em; }
+    /* 生徒に渡す1枚に収める */
+    h1 { font-size:20px; } h2 { font-size:14px; margin-bottom:6px; } .meta, thead th { font-size:11px; }
+    .big b { font-size:28px; } .big .was { font-size:18px; } .verdict { margin:4px 0 0; }
+    svg.dots { max-width:330px; margin:2px 0; } th, td { padding:5px 8px 5px 0; }
+    .poses { grid-template-columns:repeat(4,minmax(0,1fr)); max-width:430px; margin:0 auto; }
+    .poses figcaption { font-size:10px; white-space:nowrap; }
+    body { line-height:1.5; } p { margin:5px 0; }
   }
 </style>
 <main id="app"><p>読み込み中…</p></main>
