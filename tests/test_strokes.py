@@ -196,6 +196,25 @@ def test_a_passer_by_does_not_take_over():
     assert np.allclose(F.follow(frames), xy)
 
 
+def test_the_box_goes_around_the_largest_person(monkeypatch, tmp_path):
+    """復元に渡す枠。手足の先より外側にあり、見えないコマや関節は前後からつなぎ、画面からはみ出さないこと。"""
+    big = np.c_[np.linspace(300, 420, 15), np.linspace(100, 500, 15), np.ones(15)]
+    small = np.c_[np.linspace(900, 920, 15), np.linspace(400, 480, 15), np.ones(15)]
+    frames = [{"t": i / 30, "people": [small.tolist()] if i == 5 else [small.tolist(), (big + [2 * i, 0, 0]).tolist()]}
+              for i in range(20)]
+    for i in (10, 11):                                                  # 足首だけ見えないコマ。枠が膝までに縮まない
+        for ankle in F.ANKLES:
+            frames[i]["people"][1][ankle][2] = 0.0
+    monkeypatch.setattr(F, "read_poses", lambda v: {"width": 1000, "height": 540, "frames": frames})
+    monkeypatch.setattr(F, "video_info", lambda v: {"frames": 40, "fps": 60.0})
+    box = F.person_boxes(tmp_path / "x.mp4")
+    assert box.shape == (40, 4)
+    left = 300 + np.arange(40.0)                                        # 1コマに1px、右へ動く
+    assert np.all(box[2:-4, 0] < left[2:-4] - 20) and np.all(box[2:-4, 2] > left[2:-4] + 120 + 20)
+    assert np.all(box[:, 1] < 80) and np.all(box[:, 3] == 540)
+    assert np.abs(np.diff(box, axis=0)).max() < 3                       # 小さい人へ跳ばない
+
+
 # -- 記録する ------------------------------------------------------------------
 @pytest.fixture
 def rally(monkeypatch, tmp_path):
@@ -216,8 +235,9 @@ def rally(monkeypatch, tmp_path):
         (folder / "strokes.json").write_text(json.dumps({"view": "side", "hand": "right", "fps": 30, "strokes": rows}))
 
     @contextmanager
-    def fake(method):
-        def send(video):
+    def fake(parts):
+        def send(part, video, boxes, lens):
+            assert lens == 24                               # スマホの1倍
             sent.append(int(video.name[:2]))
             out = {}
             for name, a in made[video.name].items():
@@ -227,6 +247,7 @@ def rally(monkeypatch, tmp_path):
         yield send
 
     monkeypatch.setattr(lesson, "cloud", fake)
+    monkeypatch.setattr(lesson, "person_boxes", lambda v: np.zeros((1, 4)))
     monkeypatch.setattr(lesson, "video_info", lambda p: {"seconds": 1.9, "fps": 30.0, "width": 1920, "height": 1080})
     run = lambda drop=(), **kw: {ses["domain"][7:]: ses for ses in lesson.add_clips(
         "s01", "2026-12-24", folder, "sam3d", set(drop), store=tmp_path / "store", **kw)}
@@ -241,7 +262,7 @@ def test_clips_are_sorted_by_the_3d_motion_not_the_2d_guess(rally):
     got = rally.run(drop=[5])
     assert sorted(rally.sent) == [1, 2, 3]                              # 頭上と、外した番号は送らない
     assert {k: len(v["swings"]) for k, v in got.items()} == {"forehand": 2, "backhand": 1}
-    assert got["forehand"]["swings"][0]["known"] == {"contact": 1.21}
+    assert got["forehand"]["swings"][0]["known"] == {"contact": 1.21} and got["forehand"]["lens_mm"] == 24
     reports = lesson.build_reports("s01", store=rally.store)
     assert [(r["domain_label"], r["after"]["n"]) for r in reports] == [("テニス フォアハンド", 2), ("テニス バックハンド", 1)]
 
@@ -306,6 +327,19 @@ def test_a_mirrored_body_is_caught_even_when_the_player_stands_still(stood_still
     build = lambda p: make_clip.build(str(p), 60.0, "tennis_backhand", "x", None, tmp_path / "clip.json")
     build(ok)
     with pytest.raises(SystemExit, match="逆向き"):
+        build(mirrored)
+
+
+def test_the_3d_page_reads_the_combined_joints_as_seen_from_the_camera(stood_still, tmp_path):
+    from tools import make_clip
+    ok, mirrored, T = stood_still
+    for p in (ok, mirrored):
+        np.save(p.with_name("gs_joints.npy"), np.load(p))
+    build = lambda p, **kw: make_clip.build(str(p.with_name("gs_joints.npy")), 60.0, "tennis_backhand", "x", None,
+                                            tmp_path / "clip.json", contact=T["contact"], view="side", **kw)
+    res = build(ok, tripod=True)
+    assert res["coords"] == "camera" and res["processing"]["display_anchor"]["method"] == "pin_feet_by_video"
+    with pytest.raises(SystemExit, match="逆向き"):                      # 枠は SAM 3D Body のものを使う
         build(mirrored)
 
 

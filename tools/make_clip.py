@@ -39,7 +39,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import analysis  # noqa: E402
 import domains  # noqa: E402
 from analysis import progress  # noqa: E402
-from core.anchor import pin_feet_by_video  # noqa: E402
+from core.anchor import pin_feet_by_video, still_feet  # noqa: E402
+from core.filter import smooth_pose  # noqa: E402
 
 #: 局面の色。表示側の THREE と合わせる（0xRRGGBB）
 PHASE_COLORS = [0xF59E0B, 0xEF4444, 0x22C55E, 0x3B82F6, 0xA855F7]
@@ -96,7 +97,7 @@ def _check_image_x(joints_path: Path, J: np.ndarray) -> None:
     比べる。骨盤で比べていたときは、その場で打つバックハンドを「左右が逆」と誤って止めた
     （相関 −0.11。この方法なら +0.89。実際の18本で +0.76〜+1.00、鏡像にすると同じ大きさの負）。
     """
-    bp = joints_path.with_name(joints_path.name.replace("joints", "boxes"))
+    bp = joints_path.with_name("s3_boxes.npy")
     if not bp.exists():
         return
     boxes = np.load(bp)
@@ -135,16 +136,24 @@ def build(joints_path: str, fps: float, domain: str, label: str,
     if level_from:
         a, _, b = level_from.partition(":")
         level_window = (float(a) - start, float(b) - start)   # 動画秒 → 関節の秒
-    is_camera = (coords or ("camera" if Path(joints_path).name.startswith("s3_") else "world")) == "camera"
-    # 既定で接地足を固定する（core/anchor.py）: カメラ空間の復元（s3_）は並進が
-    # ゆらぎ、体が床を滑って見える。
+    # 座標系は、復元ファイルの名前の頭から決める（GVHMR だけのものは世界座標、ほかはカメラ座標）。
+    # カメラ座標なら、表示側が「撮影カメラの位置」に視点を置ける。--coords で上書きできる。
+    kind = progress.kind_of_file(joints_path)
+    coords = coords or ("camera" if kind in progress.IN_CAMERA else "world")
+    is_camera = coords == "camera"
+    # 既定で接地足を固定する（core/anchor.py）: カメラ座標の復元は体全体の位置が
+    # ゆらぎ、床を滑って見える。
     use_anchor = is_camera if anchor is None else anchor
     known = None if contact is None else {"contact": contact - start}     # 動画の秒 → 関節の秒
     res = analysis.analyze_json(J, fps, domain, smooth_to_fps, level_window, use_anchor, known)
     if tripod and use_anchor:
         if not is_camera or level_from:
-            raise SystemExit("--tripod は、カメラ座標の復元（s3_）で --level-from なしのときだけ使えます")
-        pinned = pin_feet_by_video(np.array(res["measurement_joints"]), fps)
+            raise SystemExit("--tripod は、カメラ座標の復元（gs_ か s3_）で --level-from なしのときだけ使えます")
+        runs = None
+        if kind == "gs":                # 組み合わせるときにならしてあるので、足が止まっているかは元のほうで見る
+            B = np.load(Path(joints_path).with_name("s3_joints.npy"))[:len(J)]
+            runs = still_feet(smooth_pose(B - B[:, :1], fps) + B[:, :1], fps)
+        pinned = pin_feet_by_video(np.array(res["measurement_joints"]), fps, runs)
         if pinned is None:
             print("   足: 映像で止まっている足が見つからないため、足の高さで留めました")
         else:
@@ -156,11 +165,8 @@ def build(joints_path: str, fps: float, domain: str, label: str,
 
     res["label"] = label
     res["fps"] = fps
-    # 座標系。カメラ空間なら表示側が「撮影カメラの位置」に視点を置ける。
-    # 復元ファイルの接頭辞から推定し（s3_=SAM 3D Body はカメラ空間）、
-    # --coords で上書きできる。
-    res["coords"] = coords or ("camera" if Path(joints_path).name.startswith("s3_") else "world")
-    if res["coords"] == "camera":
+    res["coords"] = coords
+    if is_camera:
         _check_image_x(Path(joints_path), J)
     # スロー映像は「撮影fps」と「再生fps」が違う。指標は撮影fpsで計算し、
     # 動画の同期は再生fpsで行う。混ぜると動画が10倍速で走るか止まるかする。
@@ -179,7 +185,7 @@ def build(joints_path: str, fps: float, domain: str, label: str,
          "note": d.metric_labels.get(k, (k, "", 2, ""))[3],
          "value": m.get(k)}
         for k in d.headline
-        if view is None or k not in progress.unreliable(domain, view, "SAM 3D Body" if is_camera else "GVHMR")
+        if view is None or k not in progress.unreliable(domain, view, progress.METHODS.get(kind))
     ]
     res["phase_list"] = [
         {"key": k, "label": d.phase_labels.get(k, k), "frame": int(v),
@@ -284,7 +290,7 @@ def main() -> None:
     ap.add_argument("--f0-range", default=None, metavar="低:高",
                     help="F0 を探す範囲 [Hz]。伴奏入りなら歌手の声域に絞る（例 300:1100）")
     ap.add_argument("--coords", choices=("camera", "world"), default=None,
-                    help="関節の座標系。省略時は s3_ 接頭辞なら camera、それ以外は world")
+                    help="関節の座標系。省略時は、名前が gs_ か s3_ で始まれば camera、それ以外は world")
     ap.add_argument("--smooth-to-fps", type=float, default=None,
                     help="関節列をこの fps 相当まで平滑化（単一画像モデルのスロー映像向け）")
     ap.add_argument("--max-width", type=int, default=1280,

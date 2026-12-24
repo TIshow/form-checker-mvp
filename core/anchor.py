@@ -146,6 +146,9 @@ EASE_S = 0.1
 SEEN_M, DEPTH_M = 0.025, 0.15
 #: 足の向きを1°変えるのに見合う、映像とのずれ [秒]。幅いっぱいのずれが、この時間続いたのと同じ重さ
 TURN_COST_S = 0.02
+#: 体の並進を決めるときの重み。止まっている足が置き場所からずれないことを 1 とする。骨盤が復元の位置に従う強さ、
+#: 骨盤の動きの滑らかさ（横・縦・奥行き）、続いている区間の足が同じ場所にある強さ（奥行きだけ）
+FOLLOW, SMOOTH, SAME = 0.3, (1.0, 1.0, 2.0), 10.0
 
 
 def _still_runs(points: list[np.ndarray], n: int, tol: float) -> list[tuple[int, int]]:
@@ -284,63 +287,60 @@ def _hold_heading(P: np.ndarray, runs: list[tuple[int, int, int]], fps: float) -
         P[:, toe] = P[:, ankle] + np.c_[x * np.cos(t) - z * np.sin(t), y, x * np.sin(t) + z * np.cos(t)]
 
 
-def pin_feet_by_video(joints: np.ndarray, fps: float = 30.0) -> np.ndarray | None:
+def pin_feet_by_video(joints: np.ndarray, fps: float = 30.0,
+                      runs: list[tuple[int, int, int]] | None = None) -> np.ndarray | None:
     """映像で止まっている足を、3Dでも止める（表示用）。止まっている足が無ければ None。
 
-    joints はカメラ座標（+Z が奥）で、**カメラが動いていない**こと。
+    joints はカメラ座標（+Z が奥）で、**カメラが動いていない**こと。runs は `still_feet` の区間。渡さなければ
+    joints から求める（ならした関節列では短い接地を見落とすので、ならす前のものから求めて渡す）。
 
     `anchor_feet` は「低い足＝着いている足」とみなすが、奥行きが1コマごとに十数 cm 揺れる
     復元では高さも狂い、浮いた足を留めて着いた足のほうを動かすことがあった
     （バックハンドで、止まっている足が 19cm 動いた）。映像上の位置は正確なので、そちらで決める。
 
-    まず足の向きを止め（`_hold_heading`）、体の並進を「止まっている足は同じ場所」「骨盤は映像の位置」
-    「動きは滑らか」の最小二乗で解き、残りは膝の曲げで合わせる。骨の長さは変わらない。膝角と足の向きは
-    変わるので、計測には使わない。
+    まず足の向きを止め（`_hold_heading`）、体の並進を最小二乗で解き、残りは膝の曲げで合わせる。
+    骨の長さは変わらない。膝角と足の向きは変わるので、計測には使わない。
     """
     J = np.asarray(joints, dtype=float)
-    F, uv, P = len(J), J[..., :2] / J[..., 2:], J - J[:, :1]
+    F, P = len(J), J - J[:, :1]
     if F < 3:
         return None
-    runs, seen = still_feet(J, fps), _on_video(J)
+    runs, seen = still_feet(J, fps) if runs is None else runs, _on_video(J)
     if not runs:
         return None
     _hold_heading(P, runs, fps)
-    feet = []                                               # 区間ごとの、床に残っている点
+    feet, usual = [], []                                    # 区間ごとの、床に残っている点と、復元が示すその場所
     for k, a, b in runs:
         ankle, toe = LEGS[k][2:]
         w = _pivot(seen[a:b, ankle], seen[a:b, toe])
         feet.append(w * P[:, ankle] + (1 - w) * P[:, toe])
+        usual.append(np.median(w * J[a:b, ankle] + (1 - w) * J[a:b, toe], axis=0))
 
     # 切れ目なく続く区間のあいだで、足は床を離れていない。奥行きは映像から決まらず、別々に解くと跳ぶ
     same = [(i, j) for i, (k, _, b) in enumerate(runs) for j, (m, a, _) in enumerate(runs)
             if k == m and 0 <= a - b <= EASE_S * fps]
-    half = round(0.25 * fps)
-    z = np.convolve(np.pad(J[:, PELVIS, 2], half, mode="edge"), np.ones(2 * half + 1) / (2 * half + 1), "valid")
-    pelvis = np.c_[uv[:, PELVIS] * z[:, None], z]
-    # 未知数は [各コマの骨盤, 各区間の足の置き場所]。奥行きは映像から決まらないので、滑らかさに頼る。
-    # 横と縦も、滑らかさを弱くすると、足を離すたびに体が跳ねる（0.3 で 1コマ 7cm。1.0 で映像と同じ 3cm）
+    # 未知数は [各コマの骨盤, 各区間の足の置き場所]。次のずれの二乗和を最小にする
+    #   止まっている足は、置き場所から動かない（1）
+    #   置き場所と骨盤は、復元した位置の近くにある（1 と FOLLOW）
+    #   骨盤は滑らかに動く（SMOOTH）。弱くすると、足を離すたびに体が跳ねる（0.3 で1コマ 7cm。1.0 で映像と同じ 3cm）
+    N, i = F + len(runs), np.arange(F)
+    bend = np.diff(np.eye(F), 2, axis=0)
+    still = np.zeros((F, len(runs)))
+    for r, (_, a, b) in enumerate(runs):
+        still[a:b, r] = 1
     move, spot = np.zeros((F, 3)), np.zeros((len(runs), 3))
-    for ax, (follow, smooth) in enumerate(((0.3, 1.0), (0.3, 1.0), (0.05, 2.0))):
-        rows, want = [], []
-
-        def add(terms, value, weight):
-            r = np.zeros(F + len(runs))
-            for i, c in terms:
-                r[i] = c * weight
-            rows.append(r)
-            want.append(value * weight)
-
-        for i, (_, a, b) in enumerate(runs):
-            for t in range(a, b):
-                add(((t, 1), (F + i, -1)), -feet[i][t, ax], 1.0)
+    for ax, smooth in enumerate(SMOOTH):
+        A = np.zeros((N, N))
+        A[:F, :F] = smooth ** 2 * bend.T @ bend
+        A[i, i] += FOLLOW ** 2 + still.sum(1)
+        A[:F, F:], A[F:, :F] = -still, -still.T
+        A[range(F, N), range(F, N)] = 2 * still.sum(0)
+        off = still * np.array(feet)[..., ax].T
+        want = np.r_[FOLLOW ** 2 * J[:, PELVIS, ax] - off.sum(1), off.sum(0) + still.sum(0) * np.array(usual)[:, ax]]
         if ax == 2:
-            for i, j in same:
-                add(((F + i, 1), (F + j, -1)), 0.0, 10.0)
-        for t in range(F):
-            add(((t, 1),), pelvis[t, ax], follow)
-        for t in range(1, F - 1):
-            add(((t - 1, 1), (t, -2), (t + 1, 1)), 0.0, smooth)
-        x = np.linalg.lstsq(np.array(rows), np.array(want), rcond=None)[0]
+            for a, b in same:
+                A[np.ix_([F + a, F + b], [F + a, F + b])] += SAME ** 2 * np.array([[1, -1], [-1, 1]])
+        x = np.linalg.solve(A, want)
         move[:, ax], spot[:, ax] = x[:F], x[F:]
 
     out = P + move[:, None]

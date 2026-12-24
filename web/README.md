@@ -10,7 +10,7 @@ issue #3 フェーズB。まず**単一HTMLのプロトタイプ**で動きを�
 - Modal の Web API へ base64 で投入 → 5秒間隔でポーリング（「解析中… N秒」）
 - 結果表示:
   - **コーチング文**（フィードバックを最大2件）
-  - **主要数値**（沈み込み・打点・伸び上がり・膝角・打点タイミング・肘角）
+  - **主要数値**（沈み込み・打点・伸び切るまでの時間・膝角・打点タイミング・肘角）
   - **3Dビューア**（Three.js で骨格を自由視点。オレンジ=沈み込み、赤=打点）
   - **重ね合わせ動画**（左:元動画+3Dメッシュ / 右:別角度の3D）
   - **描き込み**（回転/描き込みモード切替。静止フレームに指・ペンで注釈。色4色+消去。
@@ -48,7 +48,7 @@ python web/devserver.py
 | | レッスンの打球（`?set=forehand`） | サーブ（引数なし） |
 |---|---|---|
 | 作る道具 | `tools/compare_lesson.py` | `tools/make_compare.py` |
-| 復元 | SAM 3D Body | GVHMR |
+| 復元 | GVHMR と SAM 3D Body の組み合わせ | GVHMR |
 | 映像 | あり。3Dと同じ縮尺で並ぶ | なし |
 | 3D | 体の表面と骨格 | 骨格とアバター |
 | AIレポート | `coach.json` があれば出る | なし |
@@ -187,7 +187,7 @@ python tools/make_clip.py --name opera --domain opera_posture \
     --video videos/opera/opera_form.mp4 --label "発声姿勢の解析" \
     --f0-range 300:1100        # 伴奏入りなので F0 は歌手の声域に絞る（issue 013）
 # → http://127.0.0.1:8123/clip.html?clip=opera
-# GVHMR（非商用・確認用）と並べる
+# GVHMR だけの結果と並べる
 python tools/make_clip.py --name opera_gvhmr --domain opera_posture --no-anchor \
     --joints output_opera/gv_joints.npy --fps 30 --smooth-to-fps 10 \
     --video videos/opera/opera_form.mp4 --label "発声姿勢の解析（GVHMR・確認用）" \
@@ -202,17 +202,17 @@ python tools/make_clip.py --name opera_gvhmr --domain opera_posture --no-anchor 
 区間の平均とばらつき。**ばらつき系（SD・揺れ）は単一画像モデルのジッタを含む**ので、
 GVHMR より 1.5〜3倍大きく出る。人と比べるなら同じ手法どうしで。
 
-視点の既定は、カメラ空間の復元（`s3_`）では撮影カメラの向きそのもの。
+視点の既定は、カメラ空間の復元（`gs_`・`s3_`）では撮影カメラの向きそのもの。
 **GVHMR では「胸の側から撮った映像」を前提**に、体の向き（腰の左→右）から作っている。
 背中側から撮った映像では「映像と同じ視点」ボタンは一致しない。計測値には影響しない。
 GVHMR の座標もカメラと揃うと分かったので（上の `report.html` の節）、`s3_` と同じ方法に
 置き換えられる。まだしていない。
 
-カメラ空間の復元（`s3_`）では**接地足の固定が既定でオン**（`core/anchor.py`）。
+カメラ空間の復元（`gs_`・`s3_`）では**接地足の固定が既定でオン**（`core/anchor.py`）。
 これが無いと体が床の上を滑って見える。`--no-anchor` で切れる。
 
-見せる結果は **SAM 3D Body**（`s3_joints.npy`）で作ること。GVHMR は
-登録・SMPL・YOLOv8 の対応が済むまで社内の検証に留める（[backend/README.md](../backend/README.md)）。
+見せる結果は、両方を組み合わせた `gs_joints.npy` で作る（`tools/lesson.py` が作る。
+[backend/README.md](../backend/README.md)）。
 
 ## 改善点（生成AI・根拠付き）を付ける
 

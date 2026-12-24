@@ -29,6 +29,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 from itertools import combinations
+from pathlib import Path
 
 import numpy as np
 
@@ -45,6 +46,16 @@ MAX_EXACT = 20000
 MAX_MISSING = 0.2
 
 CHANGED, WITHIN, TOO_FEW, NO_DATA = "changed", "within_noise", "too_few", "no_data"
+
+#: 関節列のファイル名の頭 -> 復元の手法。人に見せる名前で、同じ手法どうしだけを比べるための印でもある
+METHODS = {"gs": "GVHMR + SAM 3D Body", "gv": "GVHMR", "s3": "SAM 3D Body"}
+#: カメラ座標（+Z が奥、上が -Y）で書いてあるもの。GVHMR だけのものは世界座標（上が +Y）
+IN_CAMERA = ("gs", "s3")
+
+
+def kind_of_file(joints: str | Path) -> str:
+    """関節列のファイル名の頭。例: gs_joints.npy なら gs。"""
+    return Path(joints).name.split("_")[0]
 
 
 def permutation_p(a, b, seed: int = 0) -> float:

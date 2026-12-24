@@ -4,9 +4,10 @@
     modal run backend/reconstruct_sam3d.py::explore                    # API と重みの在処を確認
     modal run backend/reconstruct_sam3d.py --video videos/baseball/x.mp4 --out output_s3
 
-GVHMR 版（`reconstruct.py`）と**並行して**置く。
+GVHMR 版（`reconstruct.py`）と両方動かし、`core/combine.py` で1つに組み合わせる（issue 021「復元の選び方」）。
+SAM 3D Body から取るのは、画面の上の位置と体の表面。
 
-## なぜ評価するのか
+## なぜ評価したのか
 
 評価した時点では GVHMR も SMPL も非商用だった（GVHMR は 2026-12 に条件付きで商用可。
 [009] 冒頭）。SAM 3D Body は
@@ -194,11 +195,15 @@ def _probe_fps(path: str) -> float | None:
 
 @app.function(image=image, gpu="L4", volumes={ASSETS: vol}, timeout=3600)
 def reconstruct(video_bytes: bytes, name: str,
-                start: float | None = None, end: float | None = None) -> dict:
+                start: float | None = None, end: float | None = None,
+                boxes: list | None = None, lens_mm: float | None = None) -> dict:
     """動画を1フレームずつ SAM 3D Body に通し、SMPL24 の関節列を返す。
 
     出力は**カメラ空間**。世界座標は持たない（単一画像モデルなので当然）。
     三脚で撮った素材なら、床を1回指定すれば世界座標になる。
+
+    boxes は、復元する人を囲む枠 [左, 上, 右, 下] [px] をコマの順に並べたもの。無ければ YOLOX で探す。
+    lens_mm はレンズの焦点距離（35mm 判換算）。無ければモデルの既定値で、スマホの映像では人を遠くに置く。
     """
     import io
     import os
@@ -235,7 +240,7 @@ def reconstruct(video_bytes: bytes, name: str,
     # フラグの無い動画でも無害なので、常に通す。
     baked = f"/tmp/{stem}_baked.mp4"
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", src,
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "14",
                     "-pix_fmt", "yuv420p", "-an", baked], check=True)
     src = baked
 
@@ -245,6 +250,7 @@ def reconstruct(video_bytes: bytes, name: str,
     from sam_3d_body.metadata.mhr70 import mhr_names
 
     from core.convert import mhr70_to_smpl24, verify_mhr_names
+    from core.geometry import focal_px
 
     bad = verify_mhr_names(list(mhr_names))
     if bad:
@@ -274,7 +280,7 @@ def reconstruct(video_bytes: bytes, name: str,
     H, W = frames[0].shape[:2]
     print(f"[read] {len(frames)} フレーム  {W}x{H}  fps={video_fps}")
 
-    # --- 被写体の箱をフレームごとに取る -------------------------------
+    # --- 被写体の箱をフレームごとに取る（渡されていないとき） ---------------
     # SAM 3D Body 同梱の検出器は vitdet（detectron2）だが、イメージに
     # 入れていない。代わりに GEM-X 側の YOLOX(ONNX, Apache-2.0) を使う。
     # ライセンスも軽さも都合が良く、同じイメージに既に入っている。
@@ -282,24 +288,32 @@ def reconstruct(video_bytes: bytes, name: str,
     # 「動いた画素の外接矩形」で代用しようとして失敗した記録を残す:
     # カメラがわずかでもパンすると**全画素が動く**ので、箱が毎回全画面に
     # なる。静止カメラでしか使えない手で、素材を選ばない方法ではなかった。
-    from gem.utils.yolox_detector import YOLOXDetector, detect_and_track
-
     rgb = np.stack([cv2.cvtColor(f, cv2.COLOR_BGR2RGB) for f in frames])
-    detector = YOLOXDetector(device="cuda")
-    boxes, track_ids = detect_and_track(rgb, detector)
-    lost = int((np.asarray(track_ids) < 0).sum())
-    print(f"[box] 検出 {len(boxes)} フレーム  追跡できず {lost}")
+    lost = 0
+    if boxes is not None:
+        boxes = np.array([boxes[min(i, len(boxes) - 1)] for i in range(len(rgb))], dtype=float)
+    else:
+        from gem.utils.yolox_detector import YOLOXDetector, detect_and_track
 
-    # 追跡が切れたフレームは直前の箱で埋める（欠けたまま渡すと全画面になる）
-    boxes = np.asarray(boxes, dtype=float).reshape(-1, 4)
-    last = None
-    for i in range(len(boxes)):
-        if track_ids[i] < 0 or not np.isfinite(boxes[i]).all():
-            if last is not None:
-                boxes[i] = last
-        else:
-            last = boxes[i]
+        detector = YOLOXDetector(device="cuda")
+        boxes, track_ids = detect_and_track(rgb, detector)
+        lost = int((np.asarray(track_ids) < 0).sum())
+        print(f"[box] 検出 {len(boxes)} フレーム  追跡できず {lost}")
+
+        # 追跡が切れたフレームは直前の箱で埋める（欠けたまま渡すと全画面になる）
+        boxes = np.asarray(boxes, dtype=float).reshape(-1, 4)
+        last = None
+        for i in range(len(boxes)):
+            if track_ids[i] < 0 or not np.isfinite(boxes[i]).all():
+                if last is not None:
+                    boxes[i] = last
+            else:
+                last = boxes[i]
     print(f"[box] 先頭 {boxes[0].round().tolist()}  末尾 {boxes[-1].round().tolist()}")
+    camera = {}
+    if lens_mm is not None:
+        f = focal_px(W, H, lens_mm)
+        camera["cam_int"] = torch.tensor([[[f, 0, W / 2], [0, f, H / 2], [0, 0, 1]]], dtype=torch.float32)
 
     # **RGB で渡すこと。** numpy を渡すと process_one_image は中身を RGB と
     # みなす（パスを渡したときだけ BGR として読む）。cv2 は BGR なので、
@@ -308,7 +322,7 @@ def reconstruct(video_bytes: bytes, name: str,
     kps, verts, cams, missing = [], [], [], []
     for i in range(len(rgb)):
         out = estimator.process_one_image(
-            rgb[i], bboxes=boxes[i].reshape(1, 4), bbox_thr=0.0, use_mask=False)
+            rgb[i], bboxes=boxes[i].reshape(1, 4), bbox_thr=0.0, use_mask=False, **camera)
         if not out:
             missing.append(i)
             kps.append(kps[-1] if kps else np.zeros((len(mhr_names), 3)))

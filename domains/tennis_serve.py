@@ -92,9 +92,11 @@ class TennisServe:
     plot_phases = ("loading", "contact")
     views = {"side": "横（胸が見える側）", "behind": "後ろ"}
     side_key = "racket_side"
-    #: SAM 3D Body は体全体の位置が10cmほど揺れるので、床からの高さと、それで決める打点の姿勢が
-    #: ずれる。同じサーブで、伸び上がりは GVHMR の2倍、肘は18°違った（issue 021）
-    unreliable_by_method = {"SAM 3D Body": ("contact_height_m", "com_rise_m", "elbow_at_contact_deg", "racket_drop_deg")}
+    #: 片方の手法だけで測ったときに、出さない指標。組み合わせたときは、全部出す（issue 021「復元の選び方」）。
+    #: GVHMR の世界座標では、腰が上がる量が映像の4割しかなく、1本ごとの大小も合わない（8本で確認）。
+    #: SAM 3D Body だけだと、体全体の位置がコマごとに揺れ、床からの高さと、それで決める打点の姿勢がずれる
+    unreliable_by_method = {"GVHMR": ("com_rise_m",),
+                            "SAM 3D Body": ("contact_height_m", "com_rise_m", "elbow_at_contact_deg", "racket_drop_deg")}
     #: 重心の頂点は打点とほぼ同じ瞬間なので描かない（60fps の42本で1〜3フレーム差）
     report_phases = ("loading", "contact")
     #: 表示用: 指標キー -> (ラベル, 単位, 小数桁, 向きの説明)
@@ -249,7 +251,8 @@ class TennisServe:
             "── 脚のドライブ ──",
             f"  重心の最低点 : {m['com_low_m']:.3f} m",
             f"  重心の最高点 : {m['com_peak_m']:.3f} m",
-            f"  伸び上がり   : {m['com_rise_m'] * 100:+.1f} cm / {m['drive_time_s']:.2f} 秒",
+            f"  伸び上がり   : {m['com_rise_m'] * 100:+.1f} cm / {m['drive_time_s']:.2f} 秒"
+            "  ※GVHMR だけで復元すると、高さは映像の4割ほどに出る",
             f"  沈み込み膝角 : {m['min_knee_deg_overall']:.0f}° "
             f"(180=伸びきり / **小さいほど深い** / プロ約{REF_KNEE_JOINT_DEG:.0f}°)",
             "",

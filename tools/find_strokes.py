@@ -56,6 +56,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from core.audio import extract_samples  # noqa: E402
+from core.geometry import steady_box  # noqa: E402
+from tools.videoinfo import video_info  # noqa: E402
 
 VIEWS = {"side": "横", "front": "前", "behind": "後ろ"}
 KINDS = {"forehand": "フォアハンド", "backhand": "バックハンド", "overhead": "頭上（サーブ・スマッシュ）"}
@@ -73,6 +75,12 @@ TORSO_M = 0.5           # 肩から腰まで。距離の見積もりに使う
 # 0.5倍で撮ると距離を2倍ほどに見誤る
 FOCAL_PER_WIDTH = 0.66
 SOUND_MPS = 343.0
+# 3D復元に教えるレンズ [mm、35mm 判換算]。スマホの1倍。別のラリー動画でも、コートの線から逆算して 23.6 だった。
+# 動画に書いてある値は使わない（1倍で撮っても、超広角の 15 と書いてあることがある）
+LENS_MM = 24.0
+# 復元する人を囲む枠の、関節の外側の余白（左・上・右・下。枠の高さに対する割合）。頭のてっぺん、靴、手の先の分。
+# 手元の7本で、人の検出器（YOLOv8）の枠と揃うように決めた
+PAD = (0.09, 0.115, 0.09, 0.145)
 
 # 復元に回せるかどうか。上の28本で、使えるものと使えないものの間にはっきり隙間があった
 MAX_JUMP = 25.0         # 胴の速さ [胴の長さ/秒]。使える打球は 11 以下、場面や人の切り替わりは 46 以上
@@ -109,10 +117,13 @@ IX = {n: i for i, n in enumerate(JOINTS)}
 WRISTS, ANKLES = [IX["l_wrist"], IX["r_wrist"]], [IX["l_ankle"], IX["r_ankle"]]
 
 
-def follow(frames: list) -> np.ndarray:
-    """一番大きく写っている人を追い、(F, 15, 2) にする。見えない関節は NaN。"""
+def follow(frames: list, wait: float = 0.0) -> np.ndarray:
+    """一番大きく写っている人を追い、(F, 15, 2) にする。見えない関節は NaN。
+
+    見失ったときは、wait 秒のあいだ、ほかの人へ移らずに待つ。
+    """
     out = np.full((len(frames), len(JOINTS), 2), np.nan)
-    last = None                                     # (体の中心, 見えている高さ)
+    last = None                                     # (体の中心, 見えている高さ, 時刻)
     for i, f in enumerate(frames):
         best = None
         for person in f["people"]:
@@ -125,10 +136,29 @@ def follow(frames: list) -> np.ndarray:
             near = last is not None and np.linalg.norm(centre - last[0]) < last[1]
             rank = (near, size)                     # 追っている人の近くを優先し、いなければ一番大きい人
             if best is None or rank > best[0]:
-                best = (rank, xy, centre, size)
-        if best:
+                best = (rank, xy, centre, size, f["t"])
+        if best and (best[0][0] or last is None or f["t"] - last[2] > wait):
             out[i], last = best[1], best[2:]
     return out
+
+
+def person_boxes(video: Path) -> np.ndarray:
+    """一番大きく写っている人を囲む枠 [左, 上, 右, 下] [px] を、動画のコマの順に (F, 4)。3D復元に渡す。
+
+    復元の側で人を探させると、手法ごとに別の人を選びうる。GVHMR が使う検出器は、製品に入れられる許諾でもない。
+    """
+    data, info = read_poses(video), video_info(str(video))
+    t, P = np.array([f["t"] for f in data["frames"]]), follow(data["frames"], wait=0.5)
+    seen = np.isfinite(P[..., 0])
+    if seen.any(axis=1).mean() < 0.5:
+        raise SystemExit(f"{video} に人がはっきり写っていません")
+    at = np.arange(info["frames"]) / info["fps"]
+    # 見えない関節は、前後のコマから埋める。足首だけ見えないコマで、枠が膝までに縮まないように
+    Q = np.stack([np.stack([np.interp(at, t[ok], v[ok]) for v in p.T], 1)
+                  for ok, p in zip(seen.T, P.transpose(1, 0, 2)) if ok.mean() > 0.2], 1)
+    (x0, y0), (x1, y1) = Q.min(1).T, Q.max(1).T
+    left, top, right, bottom = (m * (y1 - y0) for m in PAD)
+    return steady_box(np.stack([x0 - left, y0 - top, x1 + right, y1 + bottom], 1), (data["width"], data["height"]))
 
 
 def _mid(P: np.ndarray, a: str, b: str) -> np.ndarray:
@@ -320,6 +350,8 @@ def main() -> None:
     ap.add_argument("--view", required=True, choices=VIEWS, help="カメラを置いた場所")
     ap.add_argument("--hand", required=True, choices=("right", "left"), help="利き手")
     ap.add_argument("--out", required=True, type=Path, help="切り出した動画と一覧の置き場所")
+    ap.add_argument("--lens", type=float, default=LENS_MM,
+                    help="撮ったレンズの焦点距離 [mm]。スマホの1倍は 24（既定）、2倍は 48")
     ap.add_argument("--min-sound", type=float, default=MIN_SOUND, help="打球音の鋭さの下限。取りこぼすときに下げる")
     ap.add_argument("--min-arm", type=float, default=MIN_ARM, help="腕の速さの下限。ボレーも拾いたいときに下げる")
     args = ap.parse_args()
@@ -354,7 +386,7 @@ def main() -> None:
         list(pool.map(lambda c: extract(video, c, args.out), keep))
         sheet(video, found, t, P, args.out / "sheet.jpg", pool)
     (args.out / "strokes.json").write_text(json.dumps(
-        {"video": video.name, "view": args.view, "hand": args.hand, "fps": round(data["fps"]), "strokes": [
+        {"video": video.name, "view": args.view, "hand": args.hand, "fps": round(data["fps"]), "lens_mm": args.lens, "strokes": [
             {k: (round(v, 4) if isinstance(v, float) else v) for k, v in c.items()} for c in found]},
         ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
 

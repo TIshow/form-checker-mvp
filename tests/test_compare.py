@@ -9,7 +9,8 @@ import pytest
 
 from core import skeleton as S
 from core import surface
-from core.anchor import pin_feet_by_video
+from core.anchor import pin_feet_by_video, still_feet
+from core.geometry import focal_px
 from tests.synth import synth_stroke
 from tools import compare_lesson as C
 from tools import unslow
@@ -124,6 +125,71 @@ def test_the_shoe_turns_with_the_foot():
     np.testing.assert_allclose(out[:, other], V[:, other], atol=1e-9)
 
 
+def _turned(J, joint, below, degrees):
+    """joint から先（below）を、縦の軸のまわりに回す。"""
+    c, s = np.cos(np.radians(degrees)), np.sin(np.radians(degrees))
+    out, at = J.copy(), J[:, [joint]]
+    out[:, below] = at + (J[:, below] - at) @ np.array([[c, 0, -s], [0, 1, 0], [s, 0, c]]).T
+    return out
+
+
+def test_the_box_fits_the_surface_seen_in_the_picture():
+    """GVHMR に渡す枠。体の表面を映像に戻したものを、余白だけ残して囲み、画面からはみ出さないこと。"""
+    J, _ = _filmed()
+    f, size = focal_px(1920, 1080, 24), (1920, 1080)
+    V = np.concatenate([J, J + [0.05, 0.05, 0.05], J - [0.05, 0.05, 0.05]], axis=1)
+    seen = V[..., :2] / V[..., 2:] * f + [960, 540]
+    box = surface.outline(V, f, size)
+    tall = np.ptp(seen[..., 1], axis=1)
+    room = np.c_[seen.min(1) - box[:, :2], box[:, 2:] - seen.max(1)] / tall[:, None]
+    assert np.median(np.abs(room - surface.MARGIN)) < 0.003 and np.abs(room - surface.MARGIN).max() < 0.05
+    huge = surface.outline(V * [9, 9, 1], f, size)
+    assert huge.min() == 0 and huge[:, 2].max() <= 1920 and huge[:, 3].max() == 1080
+
+
+def test_the_whole_surface_moves_to_the_new_joints():
+    """体ごと動かしても、体の向きを変えても、表面の形は変わらないこと。"""
+    J, _ = _filmed()
+    V = _skin(J)
+    np.testing.assert_allclose(surface.drape(V, J, J + [0.3, -0.1, 0.2]), V + [0.3, -0.1, 0.2], atol=1e-9)
+    everything = list(range(24))
+    now = _turned(np.concatenate([J, V], axis=1), S.PELVIS, slice(None), 25)
+    got = surface.drape(V, J, now[:, everything])
+    away = np.linalg.norm(got - now[:, 24:], axis=-1)
+    assert np.median(away) < 0.005 and away.max() < 0.03
+
+
+@pytest.mark.parametrize("joint, below", [(S.R_ELBOW, [S.R_WRIST, S.R_HAND]), (S.L_KNEE, [S.L_ANKLE, S.L_FOOT])])
+def test_a_limb_turns_without_getting_thinner(joint, below):
+    """奥行きを直すと、腕や脚の向きが変わる。ずらすだけでは、太さが細る。"""
+    J, _ = _filmed()
+    moved, V = _turned(J, joint, below, 40), _skin(J)
+
+    def thick(joints, surface_):
+        """その骨の真ん中あたりの点から、骨までの距離。"""
+        a, b = joints[:, joint], joints[:, below[0]]
+        axis = ((b - a) / np.linalg.norm(b - a, axis=1, keepdims=True))[:, None]
+        v = surface_.reshape(len(J), len(surface.BONES), 4, 8, 3)[:, surface.BONES.index((joint, below[0])), :, 3:5]
+        v = v.reshape(len(J), 8, 3) - a[:, None]
+        return np.linalg.norm(v - (v * axis).sum(-1, keepdims=True) * axis, axis=-1)
+    np.testing.assert_allclose(thick(moved, surface.drape(V, J, moved)), thick(J, V), atol=0.003)
+
+
+def test_the_surface_of_one_method_is_put_on_the_joints_of_both():
+    """表面は SAM 3D Body、関節は組み合わせたもの。足が止まっているかは、表面のほうの関節で見る。"""
+    J, _ = _filmed()
+    rng = np.random.default_rng(0)
+    shaky = J * (1 + rng.normal(0, 0.01, (len(J), 1, 1)) + rng.normal(0, 0.003, (len(J), 24, 1)))
+    held = surface.hold_feet(J, _skin(shaky), FPS, body=shaky)
+    middle = held["vertices"].reshape(len(J), len(surface.BONES), 4, 8, 3).mean(2)[:, :, 4]      # 骨ごとの、真ん中の輪の中心
+    a, b = (held["joints"][:, [bone[k] for bone in surface.BONES]] for k in (0, 1))
+    off = np.linalg.norm(middle - (a * 3 / 7 + b * 4 / 7), axis=-1)
+    limbs = [i for i, bone in enumerate(surface.BONES) if bone[0] in (S.L_HIP, S.R_HIP, S.L_KNEE, S.R_KNEE, S.L_SHOULDER,
+                                                                      S.R_SHOULDER, S.L_ELBOW, S.R_ELBOW)]
+    assert np.median(off, axis=0).max() < 0.02 and np.percentile(off[:, limbs], 95) < 0.02
+    assert [r[0] for r in held["runs"]] == [r[0] for r in still_feet(J, FPS)]
+
+
 def test_floor_slope_needs_feet_at_different_depths():
     """体の大きさの推定がクリップごとに違っても、傾きは同じ。奥行きが足りなければ直さない。"""
     z = np.array([4.0, 5, 6])
@@ -149,7 +215,7 @@ def _clip(camera="side_right", run=0.0, stop=True):
     way = (np.arange(len(J)) - c) * run / c
     J = J + (np.minimum(way, 0) if stop else way)[:, None, None] * [1, 0, 0]
     held = surface.hold_feet(J, _skin(J), FPS)
-    return {"joints": J, "size": (1920, 1080), "held": held}, {"takeback": c - 12, "contact": c, "finish": c + 20}
+    return {"joints": J, "size": (1920, 1080), "focal": focal_px(1920, 1080), "held": held}, {"takeback": c - 12, "contact": c, "finish": c + 20}
 
 
 @pytest.mark.parametrize("camera, net", [("side_right", 1), ("side_left", -1)])
@@ -182,6 +248,16 @@ def test_the_video_window_moves_only_as_far_as_it_must(run):
         assert 0.05 < off < C.SHIFT and x <= seen[..., 0].min() - 0.08 * scale
     else:
         assert off == pytest.approx(C.SHIFT, abs=0.02)
+
+
+def test_the_body_lands_on_the_picture_with_the_lens_it_was_made_with():
+    """24mm で復元したものを既定のレンズで戻すと、映像の枠が人から外れる。"""
+    clip, ph = _clip()
+    near = {**clip, "focal": focal_px(1920, 1080, 24)}
+    (_, _, w, _), _, scale = C.windows(near, ph, C.VIDEO_HALF)
+    assert w / scale == pytest.approx(2 * C.VIDEO_HALF, abs=0.02)
+    a, b = (np.ptp(C.on_video(c)[ph["contact"], :, 1]) for c in (near, clip))
+    assert a / b == pytest.approx(24 / np.hypot(36, 24))
 
 
 def test_a_player_who_never_stops_can_still_be_shown():

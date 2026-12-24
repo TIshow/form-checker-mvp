@@ -47,7 +47,7 @@ def _walk(data: bytes, start: int, end: int, out: list):
 
 
 def video_info(path: str) -> dict | None:
-    """映像トラックの fps・フレーム数・尺・解像度を返す。"""
+    """映像トラックの fps・フレーム数・尺・解像度（再生したときの縦横）を返す。"""
     data = Path(path).read_bytes()
     leaves: list = []
     _walk(data, 0, len(data), leaves)
@@ -57,6 +57,9 @@ def video_info(path: str) -> dict | None:
         if typ == "tkhd":
             w = struct.unpack(">I", data[e - 8:e - 4])[0] / 65536
             h = struct.unpack(">I", data[e - 4:e])[0] / 65536
+            a, d = struct.unpack(">i", data[e - 44:e - 40])[0], struct.unpack(">i", data[e - 28:e - 24])[0]
+            if a == d == 0:                         # スマホの縦撮り。横向きの絵と「90°回す」の印で入っている
+                w, h = h, w
             track = {"width": int(w), "height": int(h)}
         elif typ == "mdhd" and track:
             ver = data[s]

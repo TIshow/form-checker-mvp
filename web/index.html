@@ -239,7 +239,7 @@ function render(result, fps){
     ["利き手(推定)", m.racket_side === "R" ? "右" : "左"],
     ["沈み込み", `frame ${ph.loading}（${(ph.loading/m.fps).toFixed(2)}s）`],
     ["打点", `frame ${ph.contact}（${(ph.contact/m.fps).toFixed(2)}s）`],
-    ["重心の伸び上がり", `${(m.com_rise_m*100).toFixed(1)} cm / ${m.drive_time_s.toFixed(2)} 秒`],
+    ["沈み込みから伸び切るまで", `${m.drive_time_s.toFixed(2)} 秒`],
     ["沈み込み膝角", `${m.min_knee_deg_overall.toFixed(0)}°（プロ約115°）`],
     ["打点タイミング", `${m.contact_vs_compeak_s>=0?"+":""}${m.contact_vs_compeak_s.toFixed(2)} 秒（0が理想）`],
     ["打点の肘角", `${m.elbow_at_contact_deg.toFixed(0)}°（プロ約150°）`],

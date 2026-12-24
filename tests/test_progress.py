@@ -79,11 +79,12 @@ def test_face_on_drops_spine_tilt():
 
 
 def test_a_serve_shows_only_what_the_method_can_measure():
-    """SAM 3D Body では、サーブの打点の高さや伸び上がりが GVHMR と2倍違う。生徒に渡す紙に出さないこと。"""
+    """GVHMR だけでは伸び上がりが映像の4割、SAM 3D Body だけでは体の位置が揺れる。生徒に渡す紙に出さないこと。"""
     m = {k: [1.0] * 5 for k in domains.get("tennis_serve").headline}
     shown = lambda method: {r["key"] for r in P.first(_session(m, domain="tennis_serve", view="side", method=method))["rows"]}
     assert shown("SAM 3D Body") == {"min_knee_deg_overall"}
-    assert shown("GVHMR") == set(m)
+    assert shown("GVHMR") == set(m) - {"com_rise_m"}
+    assert shown("GVHMR + SAM 3D Body") == set(m)
 
 
 def test_missing_values_are_not_treated_as_zero():
@@ -292,8 +293,7 @@ def test_wrong_options_stop_before_the_reconstruction(monkeypatch):
     for extra, word in ((["--view", "face_on", "--method", "gvhmr"], "--view"),
                         (["--domain", "golf_swing", "--view", "face_on", "--method", "sam3d",
                           "--focus", "spine_tilt_change_deg"], "--focus"),
-                        (["--view", "side", "--method", "sam3d", "--focus", "com_rise_m"], "SAM 3D Body"),
-                        (["--view", "side"], "--method")):
+                        (["--view", "side", "--method", "sam3d", "--focus", "com_rise_m"], "SAM 3D Body")):
         monkeypatch.setattr("sys.argv", base + extra)
         with pytest.raises(SystemExit, match=word):
             lesson.main()
@@ -301,54 +301,105 @@ def test_wrong_options_stop_before_the_reconstruction(monkeypatch):
 
 @pytest.fixture
 def cloud(monkeypatch, tmp_path):
-    """Modal の代わり。呼ばれた動画を記録し、`fail` に入れた名前だけ失敗する。"""
+    """Modal の代わり。呼ばれた手法と動画を記録し、`fail` に入れた組だけ失敗する。"""
     from contextlib import contextmanager
     from types import SimpleNamespace
     from tools import lesson
-    calls, fail = [], set()
+    calls, given, fail = [], [], set()
 
     @contextmanager
-    def fake(method):
-        def send(video):
-            calls.append((method, video.name))
-            if video.name in fail:
+    def fake(parts):
+        def send(part, video, boxes, lens):
+            assert part in parts
+            calls.append((part, video.name))
+            given.append((boxes, lens))
+            if (part, video.name) in fail:
                 raise RuntimeError("out of memory")
-            buf = io.BytesIO()
-            np.save(buf, np.full(3, len(video.read_bytes())))
-            return {lesson.BACKENDS[method][1]: buf.getvalue(), "render.mp4": b"v", "_fps": "60"}
+            files = {lesson.BACKENDS[part][1]: np.full((4, 24, 3), len(video.read_bytes()), float) + np.arange(24)[:, None]}
+            if part == "gvhmr":
+                files["gv_cam_joints.npy"] = files["gv_joints.npy"] * 2
+            out = {"render.mp4": b"v", "_fps": "60"}
+            for name, a in files.items():
+                np.save(buf := io.BytesIO(), a)
+                out[name] = buf.getvalue()
+            return out
         yield send
 
     monkeypatch.setattr(lesson, "cloud", fake)
+    monkeypatch.setattr(lesson, "person_boxes", lambda v: np.array([[1.04, 2, 3, len(v.name)]]))
     videos = [tmp_path / f"serve_{i}.mp4" for i in range(5)]
     for i, v in enumerate(videos):
         v.write_bytes(b"x" * (i + 1))
-    return SimpleNamespace(calls=calls, fail=fail, videos=videos, run=lambda vs, method="gvhmr", fps=60.0:
-                           lesson.reconstruct(vs, tmp_path / "recon", method, fps))
+    return SimpleNamespace(calls=calls, given=given, fail=fail, videos=videos, run=lambda vs, method="gvhmr", fps=60.0, lens=None:
+                           lesson.reconstruct(vs, tmp_path / "recon", method, fps, lens))
 
 
 @pytest.mark.parametrize("method, name", [("gvhmr", "gv_joints.npy"), ("sam3d", "s3_joints.npy")])
 def test_videos_go_to_the_chosen_method_and_keep_their_order(cloud, method, name):
     got = cloud.run(cloud.videos, method)
     assert sorted(cloud.calls) == [(method, f"serve_{i}.mp4") for i in range(5)]
-    assert [int(np.load(g)[0]) for g in got] == [1, 2, 3, 4, 5]
+    assert [int(np.load(g)[0, 0, 0]) for g in got] == [1, 2, 3, 4, 5]
     assert {g.name for g in got} == {name}
-    assert sorted(p.name for p in got[0].parent.iterdir()) == sorted([name, "render.mp4"])
+    assert {name, "render.mp4"} <= {p.name for p in got[0].parent.iterdir()}
 
 
-def test_a_failed_video_is_the_only_one_redone(cloud):
-    cloud.fail.add("serve_2.mp4")
+def test_both_methods_get_the_same_person_and_lens_and_become_one(cloud, monkeypatch):
+    from tools import lesson
+    monkeypatch.setattr(lesson, "combine", lambda gvhmr, sam3d, fps: gvhmr + 100 * sam3d + 10000 * fps)
+    got = cloud.run(cloud.videos[:2], "both", lens=24)
+    assert sorted(cloud.calls) == [(p, f"serve_{i}.mp4") for p in ("gvhmr", "sam3d") for i in range(2)]
+    for v in ("serve_0.mp4", "serve_1.mp4"):
+        assert [p for p, name in cloud.calls if name == v] == ["sam3d", "gvhmr"]
+    assert cloud.given == [([[1.0, 2, 3, 11]], 24)] * 4
+    assert [g.name for g in got] == ["gs_joints.npy"] * 2 and "24mm" in got[0].parent.name
+    assert [np.load(g)[0, 0, 0] for g in got] == [2 * n + 100 * n + 600000 for n in (1, 2)]     # カメラ座標のほうを使う
+    cloud.run(cloud.videos[:2], "both", lens=24)
+    assert len(cloud.calls) == 4                                        # 済んだものは送らない
+    cloud.run(cloud.videos[:2], "both", lens=48)
+    assert len(cloud.calls) == 8                                        # レンズが違えば、別の復元
+
+
+def test_the_second_method_gets_a_box_that_fits_the_body(monkeypatch, tmp_path):
+    """GVHMR は枠の大きさから距離を決める。先に済んだ SAM 3D Body の体の表面から、ぴったりの枠を作ること。"""
+    from tools import lesson
+    monkeypatch.setattr(lesson, "person_boxes", lambda v: np.array([[1.0, 2, 3, 4]] * 8))
+    monkeypatch.setattr(lesson, "video_info", lambda v: {"width": 1000, "height": 800})
+    assert lesson.box_for(Path("x.mp4"), tmp_path, None) == [[1.0, 2, 3, 4]] * 8
+    body = np.array([[-0.4, -0.9, 0], [0.5, 0.8, 0], [0, 0, 0.1]])                      # 6m 先の、高さ 1.7m の体
+    np.save(tmp_path / "s3_vertices.npy", np.repeat((body * 1e4).round().astype(np.int16)[None], 8, 0))
+    np.save(tmp_path / "s3_cam_t.npy", np.repeat([[0.0, 0, 6]], 8, 0))
+    f = np.hypot(1000, 800) / 6                                                         # 6m 先の 1m が何 px か
+    room = 0.015 * 1.7 * f
+    want = [500 - 0.4 * f - room, 400 - 0.9 * f - room, 500 + 0.5 * f + room, 400 + 0.8 * f + room]
+    np.testing.assert_allclose(lesson.box_for(Path("x.mp4"), tmp_path, None), [want] * 8, atol=0.1)
+
+
+def test_a_failed_video_is_the_only_one_redone(cloud, monkeypatch):
+    from tools import lesson
+    monkeypatch.setattr(lesson, "combine", lambda gvhmr, sam3d, fps: sam3d)
+    cloud.fail.add(("gvhmr", "serve_2.mp4"))
     with pytest.raises(SystemExit, match="serve_2.mp4"):
-        cloud.run(cloud.videos)
+        cloud.run(cloud.videos, "both")
     cloud.fail.clear()
     cloud.calls.clear()
-    assert len(cloud.run(cloud.videos)) == 5
-    assert cloud.calls == [("gvhmr", "serve_2.mp4")]
+    assert len(cloud.run(cloud.videos, "both")) == 5
+    assert cloud.calls == [("gvhmr", "serve_2.mp4")]                    # 済んでいる SAM 3D Body のほうは、やり直さない
+
+
+def test_results_that_do_not_line_up_are_not_recorded(cloud, monkeypatch):
+    from tools import lesson
+
+    def uneven(gvhmr, sam3d, fps):
+        raise ValueError("コマ数が違います")
+    monkeypatch.setattr(lesson, "combine", uneven)
+    with pytest.raises(SystemExit, match="serve_0.mp4"):
+        cloud.run(cloud.videos[:1], "both")
 
 
 def test_a_recut_video_with_the_same_name_is_not_mistaken_for_the_old_one(cloud):
     cloud.run(cloud.videos)
     cloud.videos[0].write_bytes(b"y" * 9)
-    assert int(np.load(cloud.run(cloud.videos)[0])[0]) == 9
+    assert np.load(cloud.run(cloud.videos)[0])[0, 0, 0] == 9
 
 
 @pytest.mark.parametrize("info, fps, word", [({"seconds": 360.0, "fps": 60.0}, 60.0, "360 秒"),

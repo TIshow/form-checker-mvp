@@ -54,3 +54,23 @@ def horizontal_angle(v1: np.ndarray, v2: np.ndarray, up_ax: int) -> np.ndarray:
     a, b = unit(horizontal(v1, up_ax)), unit(horizontal(v2, up_ax))
     cos = np.sum(a * b, axis=-1).clip(-1.0, 1.0)
     return np.degrees(np.arccos(cos))
+
+
+def steady_box(box: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+    """人を囲む枠 [左, 上, 右, 下] (F, 4) の細かい揺れをならし、画面 (幅, 高さ) の中に収める。
+
+    復元は枠の大きさから距離を決めるので、枠が揺れると、体が前後に揺れる。
+    """
+    for _ in range(2):
+        box = np.stack([np.convolve(np.pad(v, 2, mode="edge"), np.ones(5) / 5, "valid") for v in box.T], 1)
+    return np.clip(box, 0, [*size, *size])
+
+
+def focal_px(width: int, height: int, lens_mm: float | None = None) -> float:
+    """焦点距離 [px]。lens_mm は 35mm 判に直したレンズの焦点距離（スマホの1倍は 24）。
+
+    None なら、画面の対角線と同じ長さ（43mm 相当）。GVHMR も SAM 3D Body も、レンズを教えなければこれを使う。
+    スマホで撮った映像では長すぎて、人を実際の 1.7 倍遠くに置き、前後の動きも 1.7 倍に延ばす（issue 021）。
+    """
+    diagonal = float(np.hypot(width, height))
+    return diagonal if lens_mm is None else diagonal * lens_mm / float(np.hypot(36, 24))

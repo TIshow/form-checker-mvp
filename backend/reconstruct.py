@@ -156,27 +156,17 @@ def _probe_fps(path: str) -> float | None:
     return None
 
 
-def _gvhmr_joints(video_bytes: bytes, name: str,
-                  start: float | None = None, end: float | None = None):
-    """GVHMR を実行し、24関節(F,24,3 world座標[m])とレンダ動画を返す。
-
-    コンテナ内で動く純ヘルパー。CLI用 reconstruct と Web用 run_job が共有する。
-    静止カメラ前提で `-s`（SLAM回避）。
+def _prepare(video_bytes: bytes, name: str, start: float | None, end: float | None) -> str:
+    """重みを GVHMR の想定パスへつなぎ、動画を書き出す。動画のパスを返す。
 
     start/end を渡すとその区間だけを切り出してから復元する。動作の前後に
     長い静止区間があると、そこで復元がドリフトして利き手判定などを狂わせる。
     実例: 10.9秒のうちサーブは末尾3秒だけで、前半8秒の立ち姿のノイズが
     利き手を誤判定させた。GPU時間も減る。
     """
-    import glob
     import os
     import subprocess
-    import time
 
-    import numpy as np
-    import torch
-
-    t_start = time.time()
     os.chdir(GVHMR)
 
     # Volume のチェックポイントを GVHMR の想定パスへ結びつける
@@ -194,7 +184,6 @@ def _gvhmr_joints(video_bytes: bytes, name: str,
             raise FileNotFoundError(
                 f"{req} が Volume にありません。README の準備手順（modal volume put）を実行してください。")
 
-    # 動画を書き出して demo 実行
     stem = Path(name).stem
     src = f"inputs/{stem}.mp4"
     with open(src, "wb") as f:
@@ -206,7 +195,7 @@ def _gvhmr_joints(video_bytes: bytes, name: str,
     # 再エンコードでフラグを画素に反映する。フラグの無い動画でも無害。
     baked = f"inputs/{stem}_baked.mp4"
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", src,
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "14",
                     "-pix_fmt", "yuv420p", "-an", baked], check=True)
     src = baked
 
@@ -222,72 +211,141 @@ def _gvhmr_joints(video_bytes: bytes, name: str,
         subprocess.run(cmd, check=True, capture_output=True)
         src = trimmed
         print(f"[trim] {start}〜{end} 秒を切り出しました")
+    return src
 
-    # GVHMR は入力ファイル名で出力先を決めるので、トリム後の名前に合わせる
-    stem = Path(src).stem
 
-    video_fps = _probe_fps(src)
-    print(f"[fps] 動画から検出: {video_fps}")
-
-    subprocess.run(
-        ["python", "tools/demo/demo.py", f"--video={src}", "-s"],
-        check=True,
-    )
-
-    # 出力 .pt を読み、GVHMR本体と同じ経路で 24関節を復元
-    res = torch.load(f"outputs/demo/{stem}/hmr4d_results.pt", map_location="cpu")
-    g = res["smpl_params_global"]  # 名前に反して SMPL-X パラメータ
-
+def _smpl24(params: dict):
+    """GVHMR が返す体のパラメータ（名前に反して SMPL-X）を、本体と同じ経路で 24関節 (F,24,3) [m] にする。"""
+    import torch
     from hmr4d.utils.smplx_utils import make_smplx
 
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     model = make_smplx("supermotion").to(dev)
     with torch.no_grad():
-        out = model(**{k: v.to(dev) for k, v in g.items()})
+        out = model(**{k: v.to(dev) for k, v in params.items()})
     s2s = torch.load("hmr4d/utils/body_model/smplx2smpl_sparse.pt").to(dev)
     verts = torch.stack([torch.matmul(s2s, v) for v in out.vertices])
     jreg = torch.load("hmr4d/utils/body_model/smpl_neutral_J_regressor.pt").to(dev)
-    joints = torch.einsum("jv,fvc->fjc", jreg, verts).cpu().numpy()  # (F,24,3) m
+    return torch.einsum("jv,fvc->fjc", jreg, verts).cpu().numpy()
+
+
+def _demo(src: str) -> tuple[dict, dict]:
+    """GVHMR 付属の demo.py をそのまま動かす。人は YOLOv8 で探し、レンズは既定値。(体のパラメータ, レンダ動画)"""
+    import glob
+    import os
+    import subprocess
+
+    import torch
+
+    subprocess.run(["python", "tools/demo/demo.py", f"--video={src}", "-s"], check=True)
+    # GVHMR は入力ファイル名で出力先を決める
+    folder = f"outputs/demo/{Path(src).stem}"
+    res = torch.load(f"{folder}/hmr4d_results.pt", map_location="cpu")
+
+    # GVHMR がレンダリングした3D動画（入力動画のコピーは除く）
+    renders = {}
+    for mp4 in sorted(glob.glob(f"{folder}/*.mp4")):
+        base = os.path.basename(mp4)
+        if "input" not in base:
+            renders[f"render_{base}"] = Path(mp4).read_bytes()
+    return res, renders
+
+
+def _with_boxes(src: str, boxes: list, lens_mm: float | None) -> dict:
+    """人の枠とレンズを渡して復元し、体のパラメータを返す。demo.py と同じ手順を、枠だけ差し替えて踏む。
+
+    **YOLOv8 を使わない。** 許諾が AGPL で、製品に入れるとコードの公開を求められる。demo.py は使わなくても
+    読み込むので、空の入れ物を先に置いて、読み込ませない。
+    """
+    import importlib.util
+    import sys
+    import types
+
+    import torch
+
+    from core.geometry import focal_px
+
+    sys.modules.setdefault("ultralytics", types.SimpleNamespace(YOLO=None))
+    sys.path.insert(0, GVHMR)
+    sys.argv = ["demo.py", f"--video={src}", "-s"]                  # モデルの設定は demo.py のものを使う
+    spec = importlib.util.spec_from_file_location("gvhmr_demo", "tools/demo/demo.py")
+    demo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(demo)
+    cfg = demo.parse_args_to_cfg()
+    from hmr4d.utils.preproc.vitfeat_extractor import get_batch
+
+    n, width, height = demo.get_video_lwh(src)
+    xyxy = torch.tensor([boxes[min(i, len(boxes) - 1)] for i in range(n)], dtype=torch.float32)
+    xys = demo.get_bbx_xys_from_xyxy(xyxy, base_enlarge=1.2).float()
+    images, cut = get_batch(src, xys, img_ds=0.5)
+    images = images.float()
+    points = demo.VitPoseExtractor().extract(images, cut)
+    features = demo.Extractor().extract_video_features(images, cut)
+
+    f = focal_px(width, height, lens_mm)
+    K = torch.tensor([[f, 0, width / 2], [0, f, height / 2], [0, 0, 1]], dtype=torch.float32)
+    model = demo.hydra.utils.instantiate(cfg.model, _recursive_=False)
+    model.load_pretrained_model(cfg.ckpt_path)
+    still = torch.eye(3).repeat(n, 1, 1)                            # カメラは動いていない
+    return demo.detach_to_cpu(model.eval().cuda().predict(
+        {"length": torch.tensor(n), "bbx_xys": xys, "kp2d": points, "K_fullimg": K.repeat(n, 1, 1),
+         "cam_angvel": demo.compute_cam_angvel(still), "f_imgseq": features}, static_cam=True))
+
+
+def _gvhmr(video_bytes: bytes, name: str, start: float | None = None, end: float | None = None,
+           boxes: list | None = None, lens_mm: float | None = None) -> dict:
+    """GVHMR を実行する。コンテナ内で動く純ヘルパーで、CLI用 reconstruct と Web用 run_job が共有する。
+
+    静止カメラ前提。joints は世界座標（y が上）、camera はカメラ座標（+Z が奥）の24関節 (F,24,3) [m]。
+    """
+    import time
+
+    import numpy as np
+    import torch
+
+    t_start = time.time()
+    src = _prepare(video_bytes, name, start, end)
+    video_fps = _probe_fps(src)
+    print(f"[fps] 動画から検出: {video_fps}")
+    res, renders = _demo(src) if boxes is None else (_with_boxes(src, boxes, lens_mm), {})
+    joints, camera = (_smpl24(res[f"smpl_params_{k}"]) for k in ("global", "incam"))
 
     # 関節の「回転」も返す（アバターへのリターゲット用。issue #5）。
     # 位置は体格差で破綻するが、回転なら体型の違うキャラにも移せる。
     #   global_orient (F,3) 体全体の向き / body_pose (F,63)=21関節×3 / transl (F,3)
     pose = {k: (v.detach().cpu().numpy() if torch.is_tensor(v) else np.asarray(v))
-            for k, v in g.items()}
-
-    # GVHMR がレンダリングした3D動画（入力動画のコピーは除く）
-    renders = {}
-    for mp4 in sorted(glob.glob(f"outputs/demo/{stem}/*.mp4")):
-        base = os.path.basename(mp4)
-        if "input" in base:
-            continue
-        with open(mp4, "rb") as f:
-            renders[f"render_{base}"] = f.read()
+            for k, v in res["smpl_params_global"].items()}
 
     elapsed = time.time() - t_start
     # T4 は $0.000164/秒（modal.com/pricing）。コンテナ起動分は別途上乗せ。
     print(f"joints {joints.shape}  pose {{{', '.join(f'{k}:{tuple(v.shape)}' for k, v in pose.items())}}}")
     print(f"[TIMING] {elapsed:.1f}s ≒ ${elapsed * 0.000164:.4f} (T4, 起動分は別)")
-    return joints, pose, renders, video_fps
+    return {"joints": joints, "camera": camera, "pose": pose, "renders": renders, "fps": video_fps}
 
 
 @app.function(image=image, gpu="T4", volumes={ASSETS: vol}, timeout=900)
 def reconstruct(video_bytes: bytes, name: str,
-                start: float | None = None, end: float | None = None) -> dict:
-    """CLI用。関節・回転・レンダ動画を返す（`modal run` → ローカル保存）。"""
+                start: float | None = None, end: float | None = None,
+                boxes: list | None = None, lens_mm: float | None = None) -> dict:
+    """CLI用。関節・回転・レンダ動画を返す（`modal run` → ローカル保存）。
+
+    boxes は、復元する人を囲む枠 [左, 上, 右, 下] [px] をコマの順に並べたもの。lens_mm はレンズの焦点距離
+    （35mm 判換算）。どちらも `tools/lesson.py` が渡す。boxes があるときは、レンダ動画を作らない。
+    """
     import io
 
     import numpy as np
 
-    joints, pose, renders, video_fps = _gvhmr_joints(video_bytes, name, start, end)
+    def packed(save, *args, **kw) -> bytes:
+        buf = io.BytesIO()
+        save(buf, *args, **kw)
+        return buf.getvalue()
 
-    jbuf = io.BytesIO()
-    np.save(jbuf, joints)
-    pbuf = io.BytesIO()
-    np.savez(pbuf, **pose)  # アバター用の回転（issue #5）
-    return {"gv_joints.npy": jbuf.getvalue(),
-            "gv_pose.npz": pbuf.getvalue(),
-            "_fps": str(video_fps or ""), **renders}
+    out = _gvhmr(video_bytes, name, start, end, boxes, lens_mm)
+    return {"gv_joints.npy": packed(np.save, out["joints"]),
+            "gv_cam_joints.npy": packed(np.save, out["camera"]),
+            "gv_pose.npz": packed(np.savez, **out["pose"]),     # アバター用の回転（issue #5）
+            "_fps": str(out["fps"] or ""), **out["renders"]}
 
 
 @app.function(image=image, gpu="T4", volumes={ASSETS: vol}, timeout=900)
@@ -302,7 +360,8 @@ def run_job(video_bytes: bytes, name: str, fps: float) -> dict:
 
     import analysis
 
-    joints, pose, renders, video_fps = _gvhmr_joints(video_bytes, name)
+    out = _gvhmr(video_bytes, name)
+    joints, pose, renders, video_fps = (out[k] for k in ("joints", "pose", "renders", "fps"))
     # 申告 fps より、動画から読めた値を優先する（取り違えを防ぐ）。
     # ただしスローモーション動画では実撮影レートの方が高いため、
     # 申告値が検出値より大きい場合は申告を尊重する。

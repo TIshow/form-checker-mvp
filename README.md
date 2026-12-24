@@ -9,7 +9,7 @@
 
 | 層 | 担当 |
 |---|---|
-| 測る | SAM 3D Body（商用可）。サーブの上下の動きは GVHMR が要るが、有料のレッスンで使う前に登録が要る |
+| 測る | GVHMR と SAM 3D Body で復元し、良いところを組み合わせる。毎回同じ計算で数字が出る |
 | 意味づけ | `domains/` の局面・指標・根拠表 |
 | 説明 | LLM（`analysis/lesson_coach.py`）。測った数字と論文から、直すところと練習メニューを書く。測定と判定はさせない |
 
@@ -49,8 +49,11 @@
 | 伸び上がり | +0.167 m / **0.28 秒** |
 
 **重心の最高点が実際の打点と一致した。**
-動画のピクセルを見ずに、3D重心の波形だけからサーブの打点を特定できたことになり、
-重心が物理的に正しく計算できている証拠となった。
+動画のピクセルを見ずに、3D重心の波形だけからサーブの打点を特定できた。
+
+> **2026-12-25 訂正**: 正しかったのは**時刻**だけで、**高さは小さく出ていた**。サーブ8本を映像と比べると、
+> 腰が上がる量は映像の 45 cm に対して 19 cm だった。いまは SAM 3D Body と組み合わせて 36 cm
+> （[issue 021](docs/issues/021-mvp-direction.md) の「復元の選び方」）。
 
 → 当時の Colab 手順は Modal へ移行後に削除（[issue 002](docs/issues/002-modal-gvhmr-backend.md)）。レシピは `backend/reconstruct.py` の image 定義に焼いてある。
 
@@ -111,9 +114,9 @@ python tools/camera_motion.py X.mp4        # 静止なら 0.0%/秒 前後
 
 ```
 REDESIGN.md    設計方針・技術選定・ロードマップ
-backend/       3D復元を Modal のサーバーレスGPUで実行。2系統が並行して動く
-  reconstruct_sam3d.py SAM 3D Body + MHR — 出荷用。商用可。人に見せる結果はこれ
-  reconstruct.py       GVHMR  — 基準。商用は登録・SMPL・YOLOv8 の対応後（issue 009）
+backend/       3D復元を Modal のサーバーレスGPUで実行。両方を動かして core/combine.py で1つにする
+  reconstruct.py       GVHMR — 奥行きと、動きの滑らかさ
+  reconstruct_sam3d.py SAM 3D Body + MHR — 画面の上の位置と、体の表面
 videos/        元動画の置き場（中身は git に入らない）。解析前の確認手順はここの README
 core/          競技に依存しない計測（純numpy / GPU不要）
   skeleton.py    SMPL 24関節の定義・体節質量比
@@ -122,6 +125,7 @@ core/          競技に依存しない計測（純numpy / GPU不要）
   anchor.py      映像で止まっている足を、3Dでも止める（表示用）
   surface.py     体の表面（ポリゴン）を、床の上に置いて見せる（表示用）
   convert.py     他の骨格 → SMPL24（SAM 3D Body の MHR）
+  combine.py     GVHMR と SAM 3D Body を1つの24関節にする
 domains/       競技ごとの局面・指標・判定
   base.py           ドメインの型。Tier A/B/C と連鎖の判定（全競技共通）
   tennis_serve.py   テニス サーブ — 実装済み
@@ -163,14 +167,9 @@ tools/         補助スクリプト
   coach.py         測った数字と根拠表から、LLM に文章を書かせる（AIレポート）
 ```
 
-GVHMR が非商用だった間に代替を3つ評価した。2026-12 に条件付きで商用可になったので、
-**GVHMR を本命に戻し、比較用の GEM-X・TRAM は撤去した**（[issue 021](docs/issues/021-mvp-direction.md)）。
-SAM 3D Body は、GVHMR を顧客に見せる条件が揃うまでのつなぎとして残す。
-
-```
-本命    GVHMR               登録・SMPL・YOLOv8 の対応が済むまで顧客に見せない（issue 009）
-つなぎ  SAM 3D Body + MHR   商用可。それまで顧客に見せる結果はこれで作る
-```
+GVHMR が非商用だった間に代替を3つ評価し、GEM-X・TRAM は撤去した。**いまは GVHMR と SAM 3D Body を
+両方動かし、組み合わせて使う**（2026-12-25。[issue 021](docs/issues/021-mvp-direction.md) の「復元の選び方」）。
+片方だけでも動く。いまは無料の試用の段階で、有料にするときにやることも同じ issue にまとめてある。
 
 3D復元は GPU が要るため Modal 上で実行して**24関節**を返し、その関節から
 `core/` が重心・角度を、`domains/` が局面と判定を導出する、という分業。
@@ -222,8 +221,8 @@ python -m analysis --joints out/joints.npy --fps 60 --domain golf_swing
 **Modal のサーバーレスGPU（T4）**で実行する。`modal run` の1コマンドで、
 環境の再構築なしにクラウドGPUで復元し、結果をローカルへ返す。
 
-- 計算コスト: 約 $0.03〜0.04 / 本（約5円）
-- 待ち時間: サーブ5本を同時に流して約3分、ストローク14本で約4分（2026-12-24 実測）
+- 計算コスト: ストローク（約110コマ）は1本 約 $0.07、サーブ（約200コマ）は1本 約 $0.10。2つの復元を合わせた実費
+- 待ち時間: ストローク6本を同時に流して約5分（2026-12-25 実測）
 
 セットアップ手順は [backend/README.md](backend/README.md) を参照。
 

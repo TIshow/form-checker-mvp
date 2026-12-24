@@ -59,7 +59,6 @@ METRICS = [
     ("打点の体幹", lambda m, x: m["trunk_lean_at_contact_deg"], "°", 0),
     ("ラケットドロップ", lambda m, x: x["racket_drop_deg"], "°", 0),
     ("打点の高さ", lambda m, x: m["contact_height_m"], "m", 2),
-    ("重心の伸び上がり", lambda m, x: m["com_rise_m"] * 100, "cm", 1),
     ("跳躍（足の浮き）", lambda m, x: x["foot_clearance_cm"], "cm", 1),
     ("駆動時間", lambda m, x: x["drive_s"], "秒", 2),
     ("打点タイミング", lambda m, x: m["contact_vs_compeak_s"], "秒", 2),

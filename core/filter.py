@@ -52,6 +52,37 @@ def temporal_smooth(joints: np.ndarray, window: int) -> np.ndarray:
     return out
 
 
+#: `smooth_pose` が当てはめる幅 [秒]。前後それぞれ。30fps では前後1コマになり、何も変わらない
+STEADY_S = 0.05
+
+
+def smooth_pose(x: np.ndarray, fps: float) -> np.ndarray:
+    """時間方向にならす (F, ...)。移動平均と違い、2次式を当てはめるので、振った手の弧が縮まない。"""
+    F, half = len(x), int(STEADY_S * fps + 1e-6)
+    if half < 2 or F < 3:
+        return np.asarray(x, dtype=float)
+    W = np.zeros((F, F))
+    for t in range(F):
+        at = np.arange(max(0, t - half), min(F, t + half + 1))
+        W[t, at] = np.linalg.pinv(np.vander(at - t, 3, increasing=True))[0]
+    return np.tensordot(W, np.asarray(x, dtype=float), axes=1)
+
+
+def lowpass(x: np.ndarray, sigma_s: float, fps: float) -> np.ndarray:
+    """時間方向に、幅 sigma_s 秒のガウス関数でならす (F, ...)。
+
+    `smooth_pose` より強くならすが、速い動きの弧は縮む。ゆっくり動くものに使う。端は、そこを中心に
+    折り返して延ばす。同じ値で延ばすと、動いている途中で切れたクリップの端が、内側へ引かれる。
+    """
+    x = np.asarray(x, dtype=float)
+    r = min(int(np.ceil(3 * sigma_s * fps)), len(x) - 1)
+    if r < 1:
+        return x
+    k = np.exp(-0.5 * (np.arange(-r, r + 1) / (sigma_s * fps)) ** 2)
+    long = np.concatenate([2 * x[:1] - x[r:0:-1], x, 2 * x[-1:] - x[-2:-r - 2:-1]])
+    return np.apply_along_axis(np.convolve, 0, long, k / k.sum(), "valid")
+
+
 # --------------------------------------------------------------------------
 # 水平を取る（カメラの傾きの較正）
 # --------------------------------------------------------------------------

@@ -53,7 +53,7 @@ async function loadLesson(name) {
     about: [`スマホ1台の動画から3Dの体を推定しています（${set.method}）。横に写る動きは映像とよく合いますが、奥行きは弱いので、ほかの向きは目安として見てください。`,
       "映像で止まっている足は、3Dでも止めています。数字は、この処理をする前の値で測っています。",
       `3つの場面（${set.phases.map((p) => p.label).join("・")}）が同時に来るように、時間の長さを合わせています。${set.ref.label}はスロー加工の動画なので、振る速さは比べていません。`,
-      `${set.ref.label}の映像は、自分で見るためのものです。有料のレッスンで見せたり、宣伝に使ったりはできません。`],
+      `${set.ref.label}の映像は、自分で見るためのものです。ほかの人の映像なので、宣伝や有料のサービスには使えません。`],
   };
 }
 
@@ -77,7 +77,6 @@ async function loadServe() {
     scene: { below: 0.3, above: 2.6, body_w: 3 },
     viewpoints: [["ななめ", [1, 0.12, 1]], ["前", [0, 0, -1]], ["横", [1, 0, 0]], ["後ろ", [0, 0, 1]], ["上", [0, 1, 0]]],
     rows: [row("drive", "沈み込みから打点まで", "秒", 2, "", (m) => (m.phases.contact - m.phases.loading) / m.fps),
-      row("rise", "重心の伸び上がり", "cm", 0, "沈み込みから、いちばん高いところまで", (m) => m.com_rise_m * 100, true),
       row("knee", "沈み込みの膝", "°", 0, "小さいほど深い", (m) => m.min_knee_deg_overall),
       row("elbow", "打点の肘", "°", 0, "大きいほど伸びている", (m) => m.elbow_at_contact_deg),
       row("timing", "打点のタイミング", "秒", 2, "重心がいちばん高いときより、後なら＋", (m) => m.contact_vs_compeak_s, true),

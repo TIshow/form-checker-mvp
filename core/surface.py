@@ -1,11 +1,12 @@
 """体の表面（ポリゴン）を、見るための座標に置く。**表示用。計測には使わない。**
 
-SAM 3D Body は1コマずつ独立に推定するので、返ってきた表面をそのまま再生すると、体が細かく震え、
-映像で止まっている足が床を滑る（生徒の6本で 9〜58cm）。関節と表面に、次の3つを同じように掛ける。
+表面は SAM 3D Body から来る。1コマずつ独立に推定しているので、そのまま再生すると、体が細かく震え、
+映像で止まっている足が床を滑る（生徒の6本で 9〜58cm）。関節と表面に、次の4つを同じように掛ける。
 
 1. 細かい震えをならす（`smooth_pose`）
-2. 映像で止まっている足を、3Dでも止める（`core/anchor.py`）
-3. 床を水平にし、着いている足を床に付ける
+2. GVHMR と組み合わせた関節（`core/combine.py`）があれば、表面をそちらへ移す（`drape`）
+3. 映像で止まっている足を、3Dでも止める（`core/anchor.py`）
+4. 床を水平にし、着いている足を床に付ける
 
 出てくる座標は、x が画像の右、y が上、z が手前（カメラ側）。床が y=0。three.js の既定のカメラと
 同じ向きなので、見る側で反転や回転をしなくてよい。左右は入れ替わらない（回転だけで作っている）。
@@ -16,32 +17,38 @@ from __future__ import annotations
 import numpy as np
 
 from .anchor import LEGS, bend_leg, pin_feet_by_video, pull_feet, still_feet
-from .skeleton import PARENTS, PELVIS
+from .filter import smooth_pose
+from .geometry import steady_box, unit
+from .skeleton import (L_COLLAR, L_HIP, L_SHOULDER, NECK, PARENTS, PELVIS, R_COLLAR, R_HIP, R_SHOULDER, SPINE1,
+                       SPINE2, SPINE3)
 
-#: 震えをならす幅 [秒]。前後それぞれ。30fps では前後1コマになり、何も変わらない
-STEADY_S = 0.05
 #: 着いている足と床のずれがこれ以内なら、床に付ける [m]。これを超える足は、浮いているとみなす
 ON_FLOOR_M = 0.08
 #: 床の傾きを求めるのに要る、足の置き場所の奥行きの散らばり [m]。1本だけでは足りないことが多い
 MIN_DEPTH_SPREAD_M = 1.0
+#: 体を囲む枠の余白。枠の高さに対する割合。服と靴のぶん
+MARGIN = 0.015
 
 BONES = tuple((PARENTS[j], j) for j in range(1, len(PARENTS)))
+FEET = tuple(leg[2:] for leg in LEGS)
+#: 胴のうち、ひとまとまりで動く関節
+HIPS, CHEST = [PELVIS, L_HIP, R_HIP, SPINE1, SPINE2], [SPINE3, NECK, L_COLLAR, R_COLLAR, L_SHOULDER, R_SHOULDER]
 
 
-def smooth_pose(x: np.ndarray, fps: float) -> np.ndarray:
-    """時間方向にならす (F, ...)。移動平均と違い、2次式を当てはめるので、振った手の弧が縮まない。"""
-    F, half = len(x), int(STEADY_S * fps + 1e-6)
-    if half < 2 or F < 3:
-        return np.asarray(x, dtype=float)
-    W = np.zeros((F, F))
-    for t in range(F):
-        at = np.arange(max(0, t - half), min(F, t + half + 1))
-        W[t, at] = np.linalg.pinv(np.vander(at - t, 3, increasing=True))[0]
-    return np.tensordot(W, np.asarray(x, dtype=float), axes=1)
+def outline(vertices: np.ndarray, focal: float, size: tuple[int, int]) -> np.ndarray:
+    """体の表面（カメラ座標）を映像に戻し、ちょうど囲む枠 [左, 上, 右, 下] [px] にする。(F, 4)
+
+    関節から作る枠（`tools/find_strokes.py`）は、手足の先を余白で補うので、腕を伸ばしたコマで大きさが
+    10% 以上ずれる。こちらのずれは 3% 以内（生徒の6本で、人を探す専用の検出器の枠と比べた）。
+    """
+    seen = vertices[..., :2] / vertices[..., 2:] * focal + np.asarray(size) / 2
+    low, high = seen.min(1), seen.max(1)
+    room = MARGIN * (high - low)[:, 1:]
+    return steady_box(np.concatenate([low - room, high + room], 1), size)
 
 
-def attach(vertices: np.ndarray, joints: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """頂点ごとに、いちばん近い骨の番号（`BONES`）と、その骨のどこか（0=付け根、1=先）。"""
+def _near(vertices: np.ndarray, joints: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """骨ごと・頂点ごとの、骨までの距離と、いちばん近い点が骨のどこか（0=付け根、1=先）。どちらも (骨, 頂点)。"""
     F, n = len(vertices), vertices.shape[1]
     some = np.linspace(0, F - 1, min(F, 9)).round().astype(int)       # 脚が閉じたコマだけだと、反対の脚に付く
     far, along = np.zeros((len(BONES), n)), np.zeros((len(BONES), n))
@@ -51,12 +58,63 @@ def attach(vertices: np.ndarray, joints: np.ndarray) -> tuple[np.ndarray, np.nda
             s = np.clip(v @ axis / (axis @ axis), 0, 1)
             far[i] += np.linalg.norm(v - s[:, None] * axis, axis=1) / len(some)
             along[i] += s / len(some)
+    return far, along
+
+
+def attach(vertices: np.ndarray, joints: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """頂点ごとに、いちばん近い骨の番号（`BONES`）と、その骨のどこか（0=付け根、1=先）。"""
+    far, along = _near(vertices, joints)
     bone = far.argmin(0)
-    return bone, along[bone, np.arange(n)]
+    return bone, along[bone, np.arange(len(bone))]
+
+
+def _turns(joints: np.ndarray, moved: np.ndarray) -> dict[tuple[int, int], np.ndarray]:
+    """joints から moved への、骨ごとの回転 (F,3,3)。"""
+    out, F = {}, len(joints)
+    for group in (HIPS, CHEST):                                 # 胴は、まとまって動く関節の全体から
+        x, y = (q[:, group] - q[:, group].mean(1, keepdims=True) for q in (joints, moved))
+        u, _, vt = np.linalg.svd(np.einsum("fki,fkj->fij", x, y))
+        flip = np.ones((F, 3))
+        flip[:, 2] = np.sign(np.linalg.det(u) * np.linalg.det(vt))
+        turn = np.einsum("fki,fk,fjk->fij", vt, flip, u)
+        out.update({b: turn for b in BONES if set(b) <= set(group)})
+    for p, c in BONES:
+        if (p, c) in out:
+            continue
+        a, b = (q[:, c] - q[:, p] for q in (joints, moved))
+        if (p, c) in FEET:                                      # 足は、縦の軸のまわりだけ。傾けると靴底が床から浮く
+            t = np.arctan2(b[:, 2], b[:, 0]) - np.arctan2(a[:, 2], a[:, 0])
+            cos, sin, o, i = np.cos(t), np.sin(t), np.zeros(F), np.ones(F)
+            out[p, c] = np.moveaxis(np.array([[cos, o, -sin], [o, i, o], [sin, o, cos]]), 2, 0)
+        else:                                                   # 手足は、骨の向きが変わった分だけ
+            a, b = unit(a), unit(b)
+            (x, y, z), o = np.cross(a, b).T, np.zeros(F)
+            k = np.moveaxis(np.array([[o, -z, y], [z, o, -x], [-y, x, o]]), 2, 0)
+            out[p, c] = np.eye(3) + k + k @ k / (1 + (a * b).sum(1))[:, None, None]
+    return out
+
+
+def drape(vertices: np.ndarray, joints: np.ndarray, moved: np.ndarray) -> np.ndarray:
+    """体じゅうの関節を joints から moved へ動かしたときの表面。骨と一緒に動き、回る。近い骨ほど強く付いていく。
+
+    いちばん近い骨だけに付けると、受け持ちの骨が変わる境目（腰や肩）で表面が割れる。
+    """
+    far, along = _near(vertices, joints)
+    share = 1 / (far + 0.01) ** 4
+    share /= share.sum(0)
+    share[share < 0.003] = 0
+    share /= share.sum(0)
+    out, turns = np.zeros(vertices.shape), _turns(joints, moved)
+    for (p, c), w, s in zip(BONES, share, along):
+        on = w > 0
+        s = 0 * s[on, None] if (p, c) in FEET else s[on, None]  # 足は足首を中心に回す。長さは変えない
+        old, new = (q[:, [p]] + s * (q[:, [c]] - q[:, [p]]) for q in (joints, moved))
+        out[:, on] += w[on, None] * (new + np.einsum("fij,fnj->fni", turns[p, c], vertices[:, on] - old))
+    return out
 
 
 def carry(vertices: np.ndarray, joints: np.ndarray, moved: np.ndarray, where: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
-    """関節を joints から moved へ動かしたときの表面。体の移動、膝・足首の動き、足の向きに付いていく。
+    """足を止めるために joints から moved へ動かしたときの表面。体の移動、膝・足首の動き、足の向きに付いていく。
 
     膝と足首が動く量は数 cm なので、ももとすねの回転は省く（太さの変化は 2mm 未満）。足だけは、上から見た
     向きを大きく直すことがあるので（`core/anchor.py`）、足首を通る縦の軸のまわりに回す。
@@ -99,12 +157,21 @@ def floor_slope(spots: list[np.ndarray]) -> float:
     return float((d[:, 1] * d[:, 2]).sum() / spread) if spread >= MIN_DEPTH_SPREAD_M ** 2 else 0.0
 
 
-def hold_feet(joints: np.ndarray, vertices: np.ndarray, fps: float) -> dict:
-    """震えをならし、映像で止まっている足を止める。カメラ座標のまま返す。カメラは動いていないこと。"""
-    root = joints[:, [PELVIS]]
-    J, V = (smooth_pose(x - root, fps) + root for x in (joints, vertices))
-    where, runs = attach(V, J), still_feet(J, fps)
-    P = pin_feet_by_video(J, fps)
+def hold_feet(joints: np.ndarray, vertices: np.ndarray, fps: float, body: np.ndarray | None = None) -> dict:
+    """震えをならし、映像で止まっている足を止める。カメラ座標のまま返す。カメラは動いていないこと。
+
+    body は、表面と一緒に復元された関節。joints がそれと違うとき（GVHMR と組み合わせたとき）に渡すと、
+    表面を joints に合わせて動かす。足が止まっているかは、映像の上の位置がならされていない body で見る。
+    """
+    seen = joints if body is None else body
+    root = seen[:, [PELVIS]]
+    B, V = (smooth_pose(x - root, fps) + root for x in (seen, vertices))
+    where, runs = attach(V, B), still_feet(B, fps)
+    J = B
+    if body is not None:
+        J = np.asarray(joints, dtype=float)
+        V = drape(V, B, J)
+    P = pin_feet_by_video(J, fps, runs)
     if P is None:
         P, runs = J, []
     S = carry(V, J, P, where)

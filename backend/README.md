@@ -1,31 +1,32 @@
 # backend — 3D復元を Modal のサーバーレスGPUで動かす
 
-2系統が**並行して**動く。app 名も Volume も分けてあるので互いに影響しない。
+2つの復元を**両方動かし、1つに組み合わせる**。app 名も Volume も分けてあるので互いに影響しない。
 
-| ファイル | 手法 | ライセンス | 役割 |
-|---|---|---|---|
-| `reconstruct_sam3d.py` | **SAM 3D Body + MHR** | SAM License（商用可）+ Apache-2.0 | **出荷用。** 人に見せる結果はこれで作る |
-| `reconstruct.py` | GVHMR | PRL v1.0（用途限定・要登録）+ **SMPL / SMPL-X（商用は有償）** + YOLOv8（AGPL） | **基準。** 3つの対応が済むまで外に出さない（issue 009 冒頭） |
+| ファイル | 手法 | 使うところ |
+|---|---|---|
+| `reconstruct.py` | **GVHMR** | 奥行き。前後のコマも見て推定するので、動きが滑らか |
+| `reconstruct_sam3d.py` | **SAM 3D Body + MHR** | 画面の上の位置と、体の表面。1コマずつ推定するので、映像とよく合う |
 
-## 役割分担（2026-09-20）
+## 組み合わせ方（2026-12-25）
 
+```bash
+python tools/lesson.py add --student s01 --clips clips/0110      # 両方を同時に動かし、組み合わせて記録する
 ```
-出荷   SAM 3D Body + MHR   商用可。デモ・納品・比較画面はすべてこれ
-基準   GVHMR               登録・SMPL・YOLOv8 の対応が済むまで、成果物に混ぜない
-```
 
-GVHMR は重力を推定した世界座標を返すので、**カメラの傾きや接地フレームを
-突き合わせる基準**として価値がある（放送カメラの傾き 1.4° はこれで逆算した）。
-GVHMR 本体は 2026-12 に条件付きで商用可になったが、登録と、SMPL / SMPL-X・YOLOv8 の
-対応が残っている。済むまでは**先方に見せる画面・送る動画には使わない**
-（[issue 009](../docs/issues/009-licensing-for-productization.md) 冒頭）。
-例外は登録の要らない個人利用（自分のサーブを自分で見る、無償の個人レッスン）。
-**レッスンは有料にするので、生徒の動画には登録するまで使わない。** 範囲は
-[issue 021](../docs/issues/021-mvp-direction.md) の「GVHMR を使える範囲」。
+`tools/lesson.py` が両方を呼び、[core/combine.py](../core/combine.py) が24関節1つ（`gs_joints.npy`）にする。
+同じフォルダに、それぞれの結果（`gv_*`・`s3_*`）も残る。`--method gvhmr` か `--method sam3d` で片方だけにもできる。
+なぜこの形にしたかと、測った差は [issue 021](../docs/issues/021-mvp-direction.md) の「復元の選び方」。
+有料にするときに済ませることも、同じ issue にまとめてある。
 
-SAM 3D Body は単一画像モデルで**カメラ空間**を返す。世界座標が無いので、
-三脚固定の素材で床を1回決める前提（[issue 011 §2](../docs/issues/011-commercial-architecture.md)）。
-評価の経緯と数値は [issue 009](../docs/issues/009-licensing-for-productization.md)。
+2つを重ねるために、どちらにも同じものを渡す（`reconstruct(..., boxes=, lens_mm=)`）。
+
+- `boxes`: 人の枠（コマごと）。Mac の Vision で作る（`tools/find_strokes.py` の `person_boxes`）。渡すと、
+  どちらのファイルも人の検出を動かさない
+- `lens_mm`: 35mm 判に直したレンズの長さ。**スマホの1倍は 24**。渡さないと約 43mm と見なし、人が実際より遠く、
+  奥行きも引き伸ばされる。レンズの分からない映像（放送など）だけ、渡さない
+
+GVHMR は重力を推定した世界座標（`gv_joints.npy`）と、カメラ座標（`gv_cam_joints.npy`）の両方を返す。
+SAM 3D Body は**カメラ座標**だけを返すので、組み合わせた関節もカメラ座標になる。
 
 ### SAM 3D Body を動かす
 
@@ -41,8 +42,6 @@ python -m analysis --joints output_x/s3_joints.npy --fps 24 --domain baseball_pi
 - 配列で渡すフレームは **RGB**。cv2 の BGR をそのまま渡すと、エラーなしで精度だけ落ちる
 - 出力は `s3_joints.npy`（SMPL24。骨盤・脊椎は導出）、`s3_mhr_keypoints.npy`（手を含む生の70点）、`s3_boxes.npy`（画像上の箱。左右の向きの検算用）
 - **動画を切り詰めなくてよい。** 1フレームずつ独立に推定するので、GVHMR のような前後の立ち姿によるドリフトが無い。全長を投げ、解析範囲は `make_clip.py --start/--end` で選ぶ
-
-以下は基準として使う GVHMR についての説明。
 
 ---
 
@@ -92,8 +91,7 @@ python -m analysis --joints gv_joints.npy --fps 60 --save output
 
 **複数本は `modal run` を並べず、`tools/lesson.py add --videos` で流す。** このファイルは Web の窓口を
 決まった名前で登録するので、同時に2つ起動すると「already in use」で落ちるものが出る。
-`lesson.py` は1つの起動の中で同時に処理する（サーブ5本で 2.9 分。1本ずつなら約15分）。
-SAM 3D Body も同じで、ストローク14本（各55フレーム）が4分。
+`lesson.py` は1つの起動の中で同時に処理する（ストローク6本を、両方の手法で約5分）。
 
 ### 投げる前の2つの確認
 
@@ -160,7 +158,7 @@ GVHMR の `smpl_params_global` がそれで、内訳は:
 | `image` | GVHMR環境（Python 3.10 / torch 2.3+cu121 / chumpy / turtleバグ除去）＋ analysis |
 | Volume `gvhmr-assets` | チェックポイント + body models。一度置けば毎回マウント |
 | `fetch_checkpoints()` | HuggingFace `ryanrudes/gvhmr` から4つのckptを取得（初回のみ） |
-| `_gvhmr_joints()` | 共通ヘルパー。`demo.py -s` で復元し 24関節・回転・レンダ動画を返す |
+| `_gvhmr()` | 共通ヘルパー。24関節（世界・カメラ）と回転を返す。人の枠を渡さなければ `demo.py -s` を動かし、レンダ動画も返す |
 | `reconstruct()` | CLI用。関節(.npy)・回転(.npz)を動画と共に返す（`modal run`） |
 | `run_job()` | Web用。復元 → `analysis.analyze_json` で指標JSONを返す |
 | `submit` / `result` | 非同期Webエンドポイント（投入 / 状態確認） |
@@ -171,4 +169,5 @@ GVHMR の `smpl_params_global` がそれで、内訳は:
 - GPUは `T4`（P0で実績。14GB で足りた）。速くしたければ `gpu="L4"` に変更可
 - 静止カメラ前提で `-s`（SLAM回避）。三脚固定の撮影が前提
 - body models が Volume に無いと `reconstruct` は明確に失敗する（準備手順を実行）
-- GVHMR は `git clone` で最新を取得している。再現性を厳密にするなら将来コミットを固定する
+- イメージに入っている GVHMR は 2026-05 の `6ec3ca3`。作り直すと最新版に変わるので、その前に
+  [issue 021](../docs/issues/021-mvp-direction.md) の「有料にするときにやること」を読む
