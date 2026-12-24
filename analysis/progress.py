@@ -27,13 +27,15 @@
 from __future__ import annotations
 
 import math
+from collections import Counter
 from itertools import combinations
 
 import numpy as np
 
 import domains
 from core import detect_up_axis
-from core.skeleton import FOOT_IDS, L_HIP, PELVIS, R_HIP
+from core.skeleton import FOOT_IDS, PELVIS
+from domains.base import short
 
 ALPHA = 0.05
 #: これより組み合わせが多ければ、全列挙をやめて乱数で近似する
@@ -75,16 +77,32 @@ def progress_metrics(domain: str, view: str | None) -> list[str]:
 
 
 def comparable(before: dict, after: dict) -> list[str]:
-    """比べてはいけない理由。空なら比べてよい。"""
+    """比べてはいけない理由。空なら比べてよい。文はそのままレポートに出る。"""
+    d, e = domains.get(before["domain"]), domains.get(after["domain"])
+    if d is not e:
+        return [f"競技が違います（前回 {short(d.label)}、今回 {short(e.label)}）"]
     why = []
-    for key, name in (("domain", "競技"), ("view", "撮る向き"), ("method", "3D復元の手法"),
-                      ("fps", "撮影フレームレート")):
-        if before.get(key) != after.get(key):
-            why.append(f"{name}が違います（前回 {before.get(key)}、今回 {after.get(key)}）")
-    sides = {s["metrics"].get("lead_side") for v in (before, after) for s in v["swings"]}
-    if len(sides) > 1:
-        why.append("左右の判定がスイングによって食い違っています（復元か検出の失敗の疑い）")
+    for key, name in (("view", "撮る向き"), ("method", "3D復元の手法"), ("fps", "撮影フレームレート")):
+        x, y = before.get(key), after.get(key)
+        if x != y:
+            if key == "view":
+                x, y = (short(d.views.get(v, str(v))) for v in (x, y))
+            why.append(f"{name}が違います（前回 {x}、今回 {y}）")
+    odd = _odd_sides(before, after, d.side_key)
+    if odd:
+        why.append(f"左右の判定がほかと逆のものが混ざっています（{odd}）。3D復元か検出の失敗の疑いがあります")
     return why
+
+
+def _odd_sides(before: dict, after: dict, key: str | None) -> str:
+    """利き側の判定が多数と違うもの。「今回の2・4本目」の形。無ければ空。"""
+    if key is None:
+        return ""
+    sides = {name: [s["metrics"].get(key) for s in ses["swings"]]
+             for name, ses in (("前回", before), ("今回", after))}
+    usual = Counter(x for v in sides.values() for x in v).most_common(1)[0][0]
+    odd = {name: [str(i) for i, x in enumerate(v, 1) if x != usual] for name, v in sides.items()}
+    return "、".join(f"{name}の{'・'.join(nums)}本目" for name, nums in odd.items() if nums)
 
 
 def _values(session: dict, key: str) -> np.ndarray:
@@ -143,24 +161,24 @@ def representative(session: dict, keys: list[str]) -> int:
     return int(np.nansum(z, axis=1).argmin())
 
 
-def pose_images(joints: np.ndarray, frames: dict[str, int], view: str | None) -> dict[str, list]:
-    """局面ごとの姿勢を、撮った向きから見た平面図 (24,2) にする。x は右、y は上 [m]。
+def pose_images(joints: np.ndarray, frames: dict[str, int]) -> dict[str, list]:
+    """局面ごとの姿勢を、**撮ったカメラから見た**平面図 (24,2) にする。x は画像の右、y は上 [m]。
 
-    描くのは**撮った向きだけ**。別の角度から見た絵は、単眼では弱い奥行きの推定を
-    そのまま見せることになる。
+    体の向きや利き側から視点を推測しない。推測は競技と向きごとに書き分けが要り、
+    間違えると左右が逆の絵になる。使っている2つの復元は、どちらも右手系で +Z が
+    カメラの奥を向くので、上が −Y なら +X が画像の右、上が +Y なら左になる。
+
+    - SAM 3D Body: カメラ座標そのもの
+    - GVHMR: 重力とカメラの視線で座標を決める。固定カメラなら水平の向きが揃う
+      （同じ動画の SAM 3D Body とのずれは、ゴルフ・投球・オペラで中央値 0.6〜2.5°）
+
+    別の角度からは描かない。単眼では弱い奥行きの推定を、そのまま見せることになる。
     """
     ax, sg = detect_up_axis(joints)
-    hz = [a for a in (0, 1, 2) if a != ax]
-    # web/skeleton.js の toDisplay と同じ: 上を反転するなら水平の1軸も反転（鏡像を防ぐ）
-    P = np.stack([joints[..., hz[0]] * sg, joints[..., ax] * sg, joints[..., hz[1]]], axis=-1)
-    right = (P[:, R_HIP] - P[:, L_HIP])[frames.get("address", 0)]
-    ang = math.atan2(right[2], right[0])
-    c, s = math.cos(-ang), math.sin(-ang)
-    x, z = P[..., 0] * c - P[..., 2] * s, P[..., 0] * s + P[..., 2] * c
+    if ax != 1:
+        raise ValueError("上下が Y 軸でない復元は、カメラの向きが分からないので描けません")
     out = {}
     for name, f in frames.items():
-        # 人は -Z を向く。正面から見ると本人の右が画像の左に来る
-        h = -z[f] if view == "down_the_line" else -x[f]
-        v = P[f, :, 1] - P[f, FOOT_IDS, 1].min()
-        out[name] = np.stack([h - h[PELVIS], v], -1).round(3).tolist()
+        x, y = -sg * joints[f, :, 0], sg * joints[f, :, 1]
+        out[name] = np.stack([x - x[PELVIS], y - y[FOOT_IDS].min()], -1).round(3).tolist()
     return out

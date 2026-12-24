@@ -48,6 +48,10 @@ class GolfSwing(NotImplementedDomain):
     progress_metrics = ("tempo_ratio", "downswing_s", "head_move_cm",
                         "lead_knee_at_impact_deg", "x_factor_at_top_deg",
                         "spine_tilt_change_deg")
+    views = {"face_on": "正面", "down_the_line": "飛球線の後方"}
+    side_key = "lead_side"
+    #: テイクバックはアドレスとほぼ同じ姿勢なので描かない
+    report_phases = ("address", "top", "impact", "finish")
     #: その向きから撮ると測れない量。前傾は正面だと奥行き方向になる
     #: （実測で GVHMR と 18.7° 食い違った。videos/README.md）
     unreliable_by_view = {"face_on": ("spine_tilt_change_deg",)}

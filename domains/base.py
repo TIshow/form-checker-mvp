@@ -59,6 +59,11 @@ P_TIMING = 90       # タイミング
 P_REFERENCE = 50    # 文献レンジからの逸脱
 
 
+def short(label: str) -> str:
+    """括弧の補足を外した名前。「横（胸が見える側）」→「横」"""
+    return label.split("（")[0]
+
+
 def chain_order_finding(m: dict, min_fps: float = DEFAULT_CHAIN_MIN_FPS) -> dict | None:
     """[TIER A] 力の伝達順序の逆転を検出する。全ドメイン共通。
 
@@ -106,6 +111,14 @@ class Domain(Protocol):
     headline: tuple[str, ...]
     #: 重心グラフに注釈する2つの局面。detect_phases のキー名。
     plot_phases: tuple[str, str]
+    #: 撮る向き: キー -> 人に見せる名前（カメラがどこに立つか）。
+    #: 違う向きで撮った回どうしは比べない。
+    views: dict[str, str]
+    #: 利き側を入れた指標のキー。左右に意味が無い競技だけ None。
+    #: 既定値は置かない。書き忘れると、左右の取り違えに誰も気付けなくなる。
+    side_key: str | None
+    #: 前回との比較で姿勢を描く局面。ほぼ同じ絵になる局面は外す。
+    report_phases: tuple[str, ...]
 
     def side(self, joints: np.ndarray) -> str:
         """利き側 "R"/"L" を決める。根拠は競技ごとに違う。"""

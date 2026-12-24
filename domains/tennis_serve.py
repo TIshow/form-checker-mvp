@@ -90,6 +90,10 @@ class TennisServe:
     headline = ("contact_height_m", "com_rise_m", "min_knee_deg_overall",
                 "elbow_at_contact_deg", "racket_drop_deg")
     plot_phases = ("loading", "contact")
+    views = {"side": "横（胸が見える側）", "behind": "後ろ"}
+    side_key = "racket_side"
+    #: 重心の頂点は打点とほぼ同じ瞬間なので描かない（60fps の42本で1〜3フレーム差）
+    report_phases = ("loading", "contact")
     #: 表示用: 指標キー -> (ラベル, 単位, 小数桁, 向きの説明)
     metric_labels = {
         "contact_height_m": ("打点の高さ", "m", 2, "床から"),

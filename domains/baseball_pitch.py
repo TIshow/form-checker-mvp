@@ -66,6 +66,9 @@ class BaseballPitch(NotImplementedDomain):
                 "lead_knee_at_release_deg", "trunk_lean_at_release_deg",
                 "elbow_at_release_deg")
     plot_phases = ("foot_contact", "release")
+    views = {"side": "横（胸が見える側）", "home": "捕手側", "behind": "後ろ"}
+    side_key = "throwing_side"
+    report_phases = ("lift", "foot_contact", "release")
     metric_labels = {
         "stride_ratio": ("ストライド", "身長比", 2, "大きいほど広い"),
         "hip_shoulder_separation_deg": ("股関節と肩の分離", "°", 0, "接地時"),

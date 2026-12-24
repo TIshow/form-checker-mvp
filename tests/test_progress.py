@@ -4,7 +4,19 @@ import json
 import numpy as np
 import pytest
 
+import domains
 from analysis import progress as P
+from tests.synth import synth_serve
+from tests.test_serve_analysis import _golf_swing, _pitch, _standing, _swing
+
+#: 競技ごとの合成動作
+MOTIONS = {
+    "tennis_serve": lambda: synth_serve(fps=30)[0],
+    "golf_swing": _golf_swing,
+    "baseball_pitch": lambda: _pitch()[0],
+    "baseball_swing": lambda: _swing()[0],
+    "opera_posture": lambda: _standing(np.zeros((60, 3))),
+}
 
 
 def _session(values, day="2026-12-01", focus=None, **over):
@@ -68,38 +80,130 @@ def test_missing_values_are_not_treated_as_zero():
     assert r["verdict"] == P.NO_DATA and r["diff"] is None
 
 
-def test_front_view_puts_the_golfers_right_on_the_left():
-    """正面の絵が鏡像にならないこと。カメラ空間（上が -Y）でも同じ。"""
+@pytest.mark.parametrize("turn_deg, right_is_on_the_right", [(0, False), (180, True), (40, False), (140, True)])
+def test_pose_is_drawn_as_the_camera_saw_it(turn_deg, right_is_on_the_right):
+    """胸を向けていれば本人の右は画像の左、背中なら右。体の向きから視点を推測しないこと。"""
     from core.skeleton import L_SHOULDER, R_SHOULDER
-    from tests.synth import synth_serve
-    J, _ = synth_serve(fps=30)                          # y が上、右手は +x、-z を向く
-    cam = J * np.array([-1.0, -1.0, 1.0])               # OpenCV 慣習（掌性は保つ）
-    for joints in (J, cam):
-        p = np.array(P.pose_images(joints, {"address": 0}, "face_on")["address"])
-        assert p[R_SHOULDER, 0] < p[L_SHOULDER, 0]
-        assert p[:, 1].min() == pytest.approx(0, abs=1e-6)
+    J, _ = synth_serve(fps=30)                          # y が上、右手は +x、-z（カメラ）を向く
+    a = np.radians(turn_deg)
+    J = J @ np.array([[np.cos(a), 0, -np.sin(a)], [0, 1, 0], [np.sin(a), 0, np.cos(a)]])
+    cam = J * np.array([-1.0, -1.0, 1.0])               # カメラ座標（上が -Y）。掌性は保つ
+    drawn = [np.array(P.pose_images(j, {"start": 0})["start"]) for j in (J, cam)]
+    assert np.allclose(*drawn)                          # 復元の手法が違っても同じ絵になる
+    assert (drawn[0][R_SHOULDER, 0] > drawn[0][L_SHOULDER, 0]) == right_is_on_the_right
+    assert drawn[0][:, 1].min() == pytest.approx(0, abs=1e-6)
 
 
-def test_lesson_round_trip(tmp_path):
-    """記録 → 比較 → JSON。同じ人の同じスイングなら、どこも「変わった」にならない。"""
-    from tests.test_serve_analysis import _golf_swing
+def test_pose_is_refused_when_the_camera_direction_is_unknown():
+    J, _ = synth_serve(fps=30)
+    with pytest.raises(ValueError):
+        P.pose_images(J[..., [0, 2, 1]] * np.array([1.0, -1.0, 1.0]), {"start": 0})      # z が上
+
+
+@pytest.mark.parametrize("name", domains.names())
+def test_every_sport_gives_the_report_what_it_needs(name):
+    """向きの名前・利き側・描く局面を、書き忘れたまま競技を足せないようにする。"""
+    import analysis
+    d = domains.get(name)
+    m = analysis.analyze_json(MOTIONS[name](), 30.0, name)["metrics"]
+    assert d.views and all(d.views.values())
+    assert [k for k in m if k.endswith("_side")] == ([d.side_key] if d.side_key else [])
+    assert d.report_phases and set(d.report_phases) <= set(m["phases"])
+
+
+@pytest.mark.parametrize("name", [n for n in domains.names() if domains.get(n).side_key])
+def test_a_swing_with_the_wrong_side_is_pointed_out(name):
+    d = domains.get(name)
+    ses = [{"domain": name, "view": next(iter(d.views)), "method": "GVHMR", "fps": 60.0,
+            "swings": [{"metrics": {d.side_key: "R"}} for _ in range(5)]} for _ in range(2)]
+    assert P.comparable(*ses) == []
+    ses[1]["swings"][1]["metrics"][d.side_key] = "L"
+    ses[1]["swings"][3]["metrics"][d.side_key] = "L"
+    (why,) = P.comparable(*ses)
+    assert "今回の2・4本目" in why
+
+
+def test_reasons_use_words_people_know():
+    v = {"head_move_cm": [1.0] * 5}
+    (why,) = P.comparable(_session(v), _session(v, view="down_the_line"))
+    assert "正面" in why and "飛球線の後方" in why and "face_on" not in why
+
+
+def _record(tmp_path, student, day, name, n=5, seed=0):
     from tools import lesson
-    rng = np.random.default_rng(0)
-    swing = _golf_swing()
-    J = swing[0] if isinstance(swing, tuple) else swing
-    for day in ("2026-12-01", "2026-12-15"):
-        files = []
-        for i in range(5):
-            f = tmp_path / f"{day}_{i}" / "s3_joints.npy"
-            f.parent.mkdir()
-            np.save(f, J + rng.normal(0, 0.002, J.shape))
-            files.append(f)
-        lesson.add("s01", day, "face_on", 30.0, files, "golf_swing", "head_move_cm", store=tmp_path / "store")
+    rng = np.random.default_rng(seed)
+    J, files = MOTIONS[name](), []
+    for i in range(n):
+        f = tmp_path / f"{name}_{day}_{i}" / "s3_joints.npy"
+        f.parent.mkdir()
+        np.save(f, J + rng.normal(0, 0.002, J.shape))
+        files.append(f)
+    d = domains.get(name)
+    view = next(iter(d.views))
+    lesson.add(student, day, view, 30.0, files, name, P.progress_metrics(name, view)[0], store=tmp_path / "store")
+
+
+@pytest.mark.parametrize("name", domains.names())
+def test_lesson_round_trip(tmp_path, name):
+    """記録 → 比較 → JSON が、どの競技でも最後まで通ること。"""
+    from tools import lesson
+    for seed, day in enumerate(("2026-12-01", "2026-12-15")):
+        _record(tmp_path, "s01", day, name, seed=seed)
     rep = lesson.build_report("s01", store=tmp_path / "store")
+    d = domains.get(name)
     assert rep["comparable"] and rep["before"]["n"] == rep["after"]["n"] == 5
-    assert set(rep["after"]["poses"]) == {"address", "top", "impact", "finish"}
+    assert rep["view"] in next(iter(d.views.values())) and "（" not in rep["view"]
+    assert tuple(rep["after"]["poses"]) == d.report_phases
     lesson._dump(tmp_path / "r.json", rep)
     json.loads((tmp_path / "r.json").read_text())
+
+
+def test_slow_motion_is_steadied_before_measuring(tmp_path):
+    """240fps・1枚ずつ推定する手法のぶれで、接地とインパクトを取り違えないこと。"""
+    from tools import lesson
+    slow, *_, contact, fps = _swing()
+    k = int(240 / fps)
+    t = np.arange((len(slow) - 1) * k + 1) / k
+    J = np.stack([np.interp(t, np.arange(len(slow)), c) for c in slow.reshape(len(slow), -1).T], -1).reshape(-1, 24, 3)
+    J = J + np.random.default_rng(0).normal(0, 0.012, J.shape)
+    got = {}
+    for prefix in ("s3", "gv"):
+        f = tmp_path / prefix / f"{prefix}_joints.npy"
+        f.parent.mkdir()
+        np.save(f, J)
+        ses = lesson.add(prefix, "2026-12-01", "side", 240.0, [f], "baseball_swing", store=tmp_path / "store")
+        got[prefix] = ses["swings"][0]["metrics"]
+        assert np.array_equal(np.load(tmp_path / "store" / prefix / "2026-12-01" / "swing_01.npy"), J)   # 生を残す
+    assert abs(got["s3"]["phases"]["contact"] - contact * k) <= k
+    assert got["s3"]["phases"] != got["gv"]["phases"]          # 時系列の手法には手を加えない
+
+
+@pytest.mark.parametrize("fps, method, same", [(30, "SAM 3D Body", True), (60, "SAM 3D Body", True),
+                                               (240, "SAM 3D Body", False), (240, "GVHMR", True)])
+def test_normal_speed_footage_is_left_alone(fps, method, same):
+    from tools import lesson
+    J = np.random.default_rng(0).normal(size=(40, 24, 3))
+    assert np.array_equal(lesson.steady(J, fps, method), J) == same
+
+
+def test_two_sports_are_refused_not_crashed(tmp_path):
+    from tools import lesson
+    _record(tmp_path, "s01", "2026-12-01", "golf_swing")
+    _record(tmp_path, "s01", "2026-12-15", "tennis_serve")
+    rep = lesson.build_report("s01", store=tmp_path / "store")
+    assert not rep["comparable"] and rep["reasons"] == ["競技が違います（前回 ゴルフ スイング、今回 テニス サーブ）"]
+
+
+def test_wrong_options_stop_before_the_reconstruction(monkeypatch):
+    """復元は1本に数分かかる。向きやテーマの書き間違いは、その前に止める。"""
+    from tools import lesson
+    monkeypatch.setattr(lesson, "reconstruct", lambda *a: pytest.fail("復元が始まってしまった"))
+    base = ["lesson.py", "add", "--student", "s01", "--fps", "60", "--videos", "x.mp4"]
+    for extra in (["--domain", "tennis_serve", "--view", "face_on"],
+                  ["--view", "face_on", "--focus", "spine_tilt_change_deg"]):
+        monkeypatch.setattr("sys.argv", base + extra)
+        with pytest.raises(SystemExit):
+            lesson.main()
 
 
 def test_student_name_cannot_escape_the_store(tmp_path):

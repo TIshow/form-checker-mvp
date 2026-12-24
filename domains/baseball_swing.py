@@ -46,6 +46,9 @@ class BaseballSwing(NotImplementedDomain):
     headline = ("stride_ratio", "hip_shoulder_separation_deg", "plant_to_contact_s",
                 "lead_knee_at_contact_deg", "head_move_cm", "hand_speed_max_mps")
     plot_phases = ("foot_plant", "contact")
+    views = {"side": "横（胸が見える側）", "pitcher": "投手側", "catcher": "捕手側"}
+    side_key = "lead_side"
+    report_phases = ("stance", "foot_plant", "contact", "finish")
     metric_labels = {
         "stride_ratio": ("ストライド", "身長比", 2, "構え→接地の水平移動"),
         "hip_shoulder_separation_deg": ("股関節と肩の分離", "°", 0, "接地時・位置ベースで弱い指標"),

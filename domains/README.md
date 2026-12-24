@@ -28,14 +28,30 @@ judge(metrics)           # 改善点のリスト
 2. `measure` まで書く。**`judge` は上書きしない**
 3. `evidence_needed` に「判定を入れる前に確かめること」を列挙する
 4. `plot_phases` に重心グラフへ注釈する2局面を書く（無ければ空タプル）
-5. 出典を確認してから閾値を足す
+5. 前回との比較のために `views`・`side_key`・`report_phases` を書く（下の節）
+6. 出典を確認してから閾値を足す
 
-`test_unimplemented_domains_make_no_threshold_claims` が2〜3を強制する。
+`test_unimplemented_domains_make_no_threshold_claims` が2〜3を、
+`test_every_sport_gives_the_report_what_it_needs` が5を強制する。
 tier の文字列だけでは縛れない（判定を書いた本人が "A" と名乗れてしまう）ので、
 **出してよい finding の id を `base.py` の連鎖1つだけに限定**し、
 `judge` の上書き自体を禁じている。
 
 **根拠のない閾値を置くより、判定しないほうが常に良い。** 下の事故を読むこと。
+
+### 前回との比較（`tools/lesson.py`）が使う3つ
+
+| 項目 | 中身 | 無いとどうなるか |
+|---|---|---|
+| `views` | 撮る向きのキーと、レポートに出す名前 | 記録するときに向きを選べない |
+| `side_key` | 利き側を入れた指標のキー。左右に意味が無い競技だけ `None` | 左右を取り違えたスイングが混ざっても気付けない |
+| `report_phases` | レポートに姿勢を描く局面 | 絵が出ない |
+
+比べる指標は `headline`。変えたいときだけ `progress_metrics` を、向きのせいで測れない
+指標があるときは `unreliable_by_view` を書く（どちらも今はゴルフだけ）。
+
+はじめはゴルフの向きの名前と `lead_side` が共通側に書いてあった。テニスでは
+「飛球線の後方」と表示され、左右の取り違えも素通りしていた。
 
 ### `side` の意味は競技ごとに違う
 

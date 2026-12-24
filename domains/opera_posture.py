@@ -50,6 +50,9 @@ class OperaPosture(NotImplementedDomain):
                 "shoulder_tilt_mean_deg", "trunk_length_change_cm")
     #: 局面が無いので重心グラフは描かない
     plot_phases = ()
+    views = {"front": "正面", "side": "横"}
+    side_key = None      # 左右の区別に意味が無い
+    report_phases = ("start", "end")
     metric_labels = {
         "head_forward_cm": ("頭部の前後位置", "cm", 1, "肩の中点から"),
         "trunk_lean_mean_deg": ("体幹の傾き", "°", 1, "鉛直から・平均"),

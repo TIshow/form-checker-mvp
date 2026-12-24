@@ -13,6 +13,12 @@
     python tools/lesson.py report --student s01 --comment "テークバックを低く"
     # → http://127.0.0.1:8123/report.html?student=s01
 
+ゴルフ以外は `--domain` を付ける。撮る向きの名前と、比べる指標は競技ごとに違う
+（`domains/<競技>.py` が持つ。一覧は `add --help`）。
+
+    python tools/lesson.py add --student me --domain tennis_serve --view side --fps 60 \
+        --joints serve1/gv_joints.npy serve2/gv_joints.npy ...
+
 記録は `lessons/<生徒>/<日付>/` に残る。**生徒の身体の記録なので git に入れない。**
 `--student` には本名ではなく記号を使い、名前との対応表は別に持つこと。
 
@@ -38,12 +44,17 @@ sys.path.insert(0, str(ROOT))
 import analysis  # noqa: E402
 import domains  # noqa: E402
 from analysis import progress  # noqa: E402
+from core.filter import temporal_smooth, window_for  # noqa: E402
+from domains.base import short  # noqa: E402
 from tools.make_compare import sanitize  # noqa: E402
 
 STORE = ROOT / "lessons"
 WEB = ROOT / "web" / "data" / "lessons"
-VIEWS = {"face_on": "正面", "down_the_line": "飛球線の後方"}
 METHODS = {"s3": "SAM 3D Body", "gv": "GVHMR"}
+#: 1枚ずつ推定する手法は、スロー撮影だとぶれが動きを埋め尽くし、局面を取り違える
+#: （実測: 打撃 240fps で接地とインパクトが 8ms 差に潰れた。core/filter.py）。
+#: この fps 相当まで平滑化してから測る。60fps 以下の撮影では何も変わらない。
+SMOOTH_TO_FPS = {"SAM 3D Body": 60.0}
 
 
 def _safe(name: str) -> str:
@@ -58,6 +69,20 @@ def _dump(path: Path, obj) -> None:
                     encoding="utf-8")
 
 
+def _views(domain: str) -> str:
+    return "、".join(f"{k}={v}" for k, v in domains.get(domain).views.items())
+
+
+def check(domain: str, view: str, focus: str | None) -> None:
+    """撮り方とテーマの指定が、その競技で使えるか。**復元の前に**確かめる（1本に数分かかる）。"""
+    d = domains.get(domain)
+    if view not in d.views:
+        raise SystemExit(f"--view は{short(d.label)}では次から選んでください: {_views(domain)}")
+    keys = progress.progress_metrics(domain, view)
+    if focus and focus not in keys:
+        raise SystemExit(f"--focus はこの向きで測れる指標から選んでください: {', '.join(keys)}")
+
+
 def reconstruct(video: Path, out: Path) -> Path:
     """動画1本を Modal で復元し、関節列のパスを返す。"""
     if not video.exists():
@@ -68,12 +93,15 @@ def reconstruct(video: Path, out: Path) -> Path:
     return out / "s3_joints.npy"
 
 
+def steady(joints: np.ndarray, fps: float, method: str) -> np.ndarray:
+    """計測と表示に使う関節列。保存するのは生のほう。"""
+    return temporal_smooth(joints, window_for(fps, SMOOTH_TO_FPS.get(method)))
+
+
 def add(student: str, day: str, view: str, fps: float, joints: list[Path], domain: str,
         focus: str | None = None, store: Path = STORE) -> dict:
     """関節列を1回ぶんの記録として保存する。同じ日に足すと、続きとして加わる。"""
-    keys = progress.progress_metrics(domain, view)
-    if focus and focus not in keys:
-        raise SystemExit(f"--focus はこの向きで測れる指標から選んでください: {', '.join(keys)}")
+    check(domain, view, focus)
     prefixes = {Path(j).name.split("_")[0] for j in joints}
     if len(prefixes) != 1 or not prefixes <= set(METHODS):
         raise SystemExit("関節列は1つの手法に揃えてください（s3_joints.npy か gv_joints.npy）")
@@ -90,7 +118,7 @@ def add(student: str, day: str, view: str, fps: float, joints: list[Path], domai
     d.mkdir(parents=True, exist_ok=True)
     for src in joints:
         J = np.load(src)
-        m = analysis.analyze_json(J, fps, domain)["metrics"]
+        m = analysis.analyze_json(steady(J, fps, head["method"]), fps, domain)["metrics"]
         name = f"swing_{len(ses['swings']) + 1:02d}.npy"
         np.save(d / name, J)
         ses["swings"].append({"file": name, "source": str(src), "metrics": m})
@@ -113,17 +141,17 @@ def build_report(student: str, before: str | None = None, after: str | None = No
     a, b = load(student, before, store), load(student, after, store)
     res = progress.compare(a, b)
     d = domains.get(a["domain"])
-    keys = progress.progress_metrics(a["domain"], a["view"])
 
     def side(ses: dict) -> dict:
-        i = progress.representative(ses, keys)
+        # 競技はその回のものを使う（違う競技どうしでも、断りのレポートは出す）
+        i = progress.representative(ses, progress.progress_metrics(ses["domain"], ses["view"]))
         sw = ses["swings"][i]
-        J = np.load(base / ses["date"] / sw["file"])
-        ph = {k: v for k, v in sw["metrics"]["phases"].items() if k != "takeaway"}
+        J = steady(np.load(base / ses["date"] / sw["file"]), ses["fps"], ses["method"])
+        ph = {k: sw["metrics"]["phases"][k] for k in domains.get(ses["domain"]).report_phases}
         return {"date": ses["date"], "n": len(ses["swings"]), "swing": i + 1,
-                "poses": progress.pose_images(J, ph, ses["view"])}
+                "poses": progress.pose_images(J, ph)}
 
-    return {"student": student, "domain_label": d.label.split("（")[0], "view": VIEWS[a["view"]],
+    return {"student": student, "domain_label": short(d.label), "view": short(d.views[a["view"]]),
             "method": b["method"], "fps": b["fps"], "comment": comment, "demo": demo,
             "phase_labels": d.phase_labels, "before": side(a), "after": side(b), **res}
 
@@ -134,9 +162,10 @@ def main() -> None:
     p = sub.add_parser("add", help="1回ぶんを記録する")
     p.add_argument("--student", required=True)
     p.add_argument("--date", default=date.today().isoformat())
-    p.add_argument("--view", required=True, choices=VIEWS)
+    p.add_argument("--view", required=True, help="撮る向き。" + " ／ ".join(
+        f"{n}: {_views(n)}" for n in domains.names()))
     p.add_argument("--fps", type=float, required=True, help="撮影フレームレート")
-    p.add_argument("--domain", default="golf_swing")
+    p.add_argument("--domain", default="golf_swing", choices=domains.names(), help="競技（既定はゴルフ）")
     p.add_argument("--focus", help="今日のテーマにする指標")
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--videos", nargs="+", type=Path)
@@ -149,6 +178,7 @@ def main() -> None:
     args = ap.parse_args()
 
     if args.cmd == "add":
+        check(args.domain, args.view, args.focus)
         joints = args.joints
         if args.videos:
             recon = STORE / _safe(args.student) / args.date / "recon"
