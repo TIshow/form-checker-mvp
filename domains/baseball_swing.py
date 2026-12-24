@@ -48,6 +48,8 @@ class BaseballSwing(NotImplementedDomain):
     plot_phases = ("foot_plant", "contact")
     views = {"side": "横（胸が見える側）", "pitcher": "投手側", "catcher": "捕手側"}
     side_key = "lead_side"
+    #: 体全体の位置の揺れ（10cmほど）が、そのまま移動や速さに化ける量（issue 021）
+    unreliable_by_method = {"SAM 3D Body": ("stride_ratio", "head_move_cm", "hand_speed_max_mps")}
     report_phases = ("stance", "foot_plant", "contact", "finish")
     metric_labels = {
         "stride_ratio": ("ストライド", "身長比", 2, "構え→接地の水平移動"),

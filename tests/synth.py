@@ -108,3 +108,78 @@ def synth_serve(fps: float = 30.0, good_chain: bool = True,
 
     com = J[:, [S.PELVIS, S.NECK, S.L_HIP, S.R_HIP]].mean(axis=1)
     return J, com
+
+
+# -- ストローク --------------------------------------------------------------
+#: カメラの位置 -> (画面の右, 画面の奥)。値は (本人の右, ネット側) の成分
+CAMERAS = {"behind": ((1, 0), (0, 1)), "front": ((-1, 0), (0, -1)),
+           "side_right": ((0, 1), (-1, 0)), "side_left": ((0, -1), (1, 0))}
+
+
+def _bend(a, c, length, pole):
+    """a と c を、長さの等しい2本の骨でつなぐ関節の位置。pole の側へ曲がる。"""
+    ac = c - a
+    d = np.linalg.norm(ac)
+    side = pole - ac * (pole @ ac) / d ** 2
+    return (a + c) / 2 + side / np.linalg.norm(side) * np.sqrt(max(length ** 2 - d ** 2 / 4, 0.0))
+
+
+def synth_stroke(kind: str = "forehand", hand: str = "right", camera: str = "behind", fps: float = 60.0,
+                 contact: float = 1.21, dur: float = 1.9, turn_deg: float = 80.0,
+                 lean_net: float = 12.0, lean_ball: float = -7.0, sam3d: bool = True):
+    """片手フォア・両手バックを模した (関節列, 答え) を返す。答えは打点の瞬間の正確な値。
+
+    座標はカメラ基準。`sam3d=True` は上が -Y（SAM 3D Body）、False は上が +Y（GVHMR）。
+    """
+    side = 1.0 if (kind == "forehand") == (hand == "right") else -1.0       # 打つ側。本人の右が +1
+    hit, other = (0, 1) if hand == "right" else (1, 0)                      # SIDED は (右, 左) の順
+    apart, ahead = 0.55, 0.30
+    phi_c, phi_b, phi_f = np.arctan2(ahead, apart), np.radians(-50), np.radians(130)
+    share, tau = (phi_c - phi_b) / (phi_f - phi_b), 0.05
+    mid = contact - tau * np.log(share / (1 - share))                       # 打点でちょうど phi_c を通る
+
+    def pose(t):
+        """1つの瞬間の姿勢。並びは (本人の右, 高さ, ネット側)。"""
+        P = np.zeros((24, 3))
+        back, fwd = _sigmoid(t, contact - 0.75, 0.06), _sigmoid(t, mid, tau)
+        phi = np.radians(90) + (phi_b - np.radians(90)) * back + (phi_f - phi_b) * fwd
+        psi = np.radians(-turn_deg * back + (turn_deg / share) * fwd)       # 打点で正面を向く
+        h = 0.95 - 0.12 * _gauss(t, contact - 0.25, 0.25)
+        radius = 0.40 + (np.hypot(apart, ahead) - 0.40) * back
+        around = lambda r, a, y: np.array([r * np.cos(a), y, r * np.sin(a)]) * np.array([side, 1.0, 1.0])
+
+        for j, y in ((S.PELVIS, 0), (S.SPINE1, .1), (S.SPINE2, .2), (S.SPINE3, .3), (S.NECK, .45), (S.HEAD, .6)):
+            P[j] = [0, h + y, 0]
+        for k, s in ((0, 1.0), (1, -1.0)):                                  # 本人の右、左
+            put = lambda name: S.SIDED[name][k]
+            flip = s * side                                                 # 打つ側の肩は phi と同じ向きに回る
+            P[put("shoulder")] = around(0.18 * flip, psi, h + 0.42)
+            P[put("hip")] = around(0.10 * flip, psi * 0.6, h)
+            ankle, knee, foot, collar = ((S.R_ANKLE, S.R_KNEE, S.R_FOOT, S.R_COLLAR),
+                                         (S.L_ANKLE, S.L_KNEE, S.L_FOOT, S.L_COLLAR))[k]
+            P[ankle], P[foot] = [s * 0.2, 0.08, 0], [s * 0.2, 0.02, 0.12]
+            P[knee] = _bend(P[put("hip")], P[ankle], 0.46, np.array([0, 0, 1.0]))
+            P[collar] = (P[put("shoulder")] + P[S.NECK]) / 2
+        for j in (S.SPINE1, S.SPINE2, S.SPINE3, S.NECK, S.HEAD, *S.SIDED["shoulder"], S.L_COLLAR, S.R_COLLAR):
+            P[j] += (P[j, 1] - h) * np.array([side * np.tan(np.radians(lean_ball)), 0, np.tan(np.radians(lean_net))])
+        wrist = around(radius, phi, h + 0.05 + 0.35 * _sigmoid(t, contact + 0.15, 0.03))
+        spare = wrist + [0, 0.08, 0] if kind == "backhand" else around(0.35, psi + 2.0, h + 0.15)
+        for k, w in ((hit, wrist), (other, spare)):
+            sh, el, wr, ha = (S.SIDED[n][k] for n in ("shoulder", "elbow", "wrist", "hand"))
+            P[wr], P[ha] = w, w + (w - P[sh]) * 0.15
+            P[el] = _bend(P[sh], w, 0.32, np.array([0, -1.0, 0]))
+        return P
+
+    (rx, rz), (dx, dz) = CAMERAS[camera]
+    sg = 1.0 if sam3d else -1.0
+
+    def shoot(P):
+        return np.stack([sg * (rx * P[..., 0] + rz * P[..., 2]), -sg * P[..., 1], dx * P[..., 0] + dz * P[..., 2]], -1)
+
+    J = np.stack([shoot(pose(i / fps)) for i in range(int(dur * fps))])
+    at = pose(contact)
+    arm = [at[S.SIDED[n][hit]] for n in ("shoulder", "elbow", "wrist")]
+    cos = np.dot(arm[0] - arm[1], arm[2] - arm[1]) / np.linalg.norm(arm[0] - arm[1]) / np.linalg.norm(arm[2] - arm[1])
+    return J, {"contact": contact, "racket_side": "RL"[hit], "ahead_cm": ahead * 100, "apart_cm": apart * 100,
+               "height_cm": (arm[2][1] - 0.02) * 100, "elbow_deg": float(np.degrees(np.arccos(cos))), "turn_deg": turn_deg,
+               "lean_net": lean_net, "lean_ball": lean_ball}

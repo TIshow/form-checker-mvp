@@ -16,5 +16,6 @@ web/avatar/
 *.log
 web/data/
 
-# 生徒の身体の記録。絶対に git に入れない
+# 生徒の映像と身体の記録。絶対に git に入れない
 lessons/
+clips/

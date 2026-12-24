@@ -68,11 +68,16 @@ SUMMARY_LABELS = {
 
 
 def extract_samples(video: str | Path, sr: int = 22050, start: float = 0.0) -> np.ndarray:
-    """動画の音声を mono float32 で取り出す。ffmpeg は imageio-ffmpeg の同梱バイナリ。"""
+    """動画の音声を mono float32 で取り出す。先頭の値が時刻 `start` に当たる。
+
+    音声の始まりが映像とずれている動画があるので、足りない先頭は無音で埋める。
+    新しい iPhone は立体音響を2本目に入れる。ffmpeg は読めないので、必ず1本目を使う。
+    """
     import imageio_ffmpeg
 
     cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-ss", f"{start:.3f}", "-i", str(video),
-           "-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"]
+           "-map", "0:a:0", "-af", "aresample=async=1:first_pts=0",
+           "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"]
     out = subprocess.run(cmd, check=True, capture_output=True).stdout
     return np.frombuffer(out, dtype=np.float32).copy()
 

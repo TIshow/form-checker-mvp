@@ -19,7 +19,8 @@ GVHMR は重力を推定した世界座標を返すので、**カメラの傾き
 GVHMR 本体は 2026-12 に条件付きで商用可になったが、登録と、SMPL / SMPL-X・YOLOv8 の
 対応が残っている。済むまでは**先方に見せる画面・送る動画には使わない**
 （[issue 009](../docs/issues/009-licensing-for-productization.md) 冒頭）。
-例外は登録の要らない個人利用（自分のサーブ、無償の個人レッスン）。範囲は
+例外は登録の要らない個人利用（自分のサーブを自分で見る、無償の個人レッスン）。
+**レッスンは有料にするので、生徒の動画には登録するまで使わない。** 範囲は
 [issue 021](../docs/issues/021-mvp-direction.md) の「GVHMR を使える範囲」。
 
 SAM 3D Body は単一画像モデルで**カメラ空間**を返す。世界座標が無いので、
@@ -92,6 +93,7 @@ python -m analysis --joints gv_joints.npy --fps 60 --save output
 **複数本は `modal run` を並べず、`tools/lesson.py add --videos` で流す。** このファイルは Web の窓口を
 決まった名前で登録するので、同時に2つ起動すると「already in use」で落ちるものが出る。
 `lesson.py` は1つの起動の中で同時に処理する（サーブ5本で 2.9 分。1本ずつなら約15分）。
+SAM 3D Body も同じで、ストローク14本（各55フレーム）が4分。
 
 ### 投げる前の2つの確認
 

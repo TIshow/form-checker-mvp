@@ -9,7 +9,7 @@
 
 | 層 | 担当 |
 |---|---|
-| 測る | サーブは GVHMR（個人利用の範囲）。商用を目指すものは、条件が揃うまで SAM 3D Body |
+| 測る | SAM 3D Body（商用可）。サーブの上下の動きは GVHMR が要るが、有料のレッスンで使う前に登録が要る |
 | 意味づけ | `domains/` の局面・指標・根拠表 |
 | 説明 | LLM（`analysis/coach.py`）。測定と判定はさせない |
 
@@ -123,6 +123,7 @@ core/          競技に依存しない計測（純numpy / GPU不要）
 domains/       競技ごとの局面・指標・判定
   base.py           ドメインの型。Tier A/B/C と連鎖の判定（全競技共通）
   tennis_serve.py   テニス サーブ — 実装済み
+  tennis_stroke.py  テニス フォア・バック — 指標のみ。打点は打球音で決める
   golf_swing.py     ゴルフ       — 指標のみ（判定は出典待ち）
   baseball_pitch.py 野球 投球    — 指標のみ。実映像で局面検出を確認済み（連鎖判定は240fps以上）
   baseball_swing.py 野球 打撃    — 指標のみ。接地・インパクト（手の最速で代用）
@@ -141,6 +142,7 @@ tools/         補助スクリプト
   videoinfo.py     動画の実fps（コンテナ上の再生レート）を読む
   estimate_fps.py  空中の重心の落ち方から実fpsを推定（スロー動画用）
   camera_motion.py カメラが動いていないか（動くと世界座標が壊れる）
+  find_strokes.py  ラリーの動画から1人の打球を見つけ、1本ずつ切り出す（Mac 専用。pose2d.swift を使う）
   find_serves.py   長い動画からサーブ区間を見つけ、1本ずつ切り出す
   make_clip.py     clip.html 用のデータ生成（元動画も縮小して同梱）
   make_compare.py  compare.html 用のデータ生成
@@ -174,9 +176,9 @@ pytest
 # 動画の実fpsを確認（時間の指標はすべてこの値に依存する）
 python tools/videoinfo.py temp_my_serve.mp4
 
-# テニスのレッスン: 切り出し → 復元と記録 → 前回との比較。説明は --help
-python tools/find_serves.py lesson.MOV --expect 10 --extract clips --sheet clips/sheet.png
-python tools/lesson.py add --student s01 --view side --fps 60 --method gvhmr --videos clips/serve_*.mp4
+# テニスのレッスン（ストローク）: 切り出し → 復元と記録 → 前回との比較。撮り方とサーブの手順は --help
+python tools/find_strokes.py rally.MOV --view side --hand right --out clips/0110
+python tools/lesson.py add --student s01 --clips clips/0110 --focus shoulder_turn_deg
 python tools/lesson.py report --student s01
 
 # 3D復元（Modal GPU）→ 解析。詳細は backend/README.md
@@ -200,7 +202,7 @@ python -m analysis --joints out/joints.npy --fps 60 --domain golf_swing
 環境の再構築なしにクラウドGPUで復元し、結果をローカルへ返す。
 
 - 計算コスト: 約 $0.03〜0.04 / 本（約5円）
-- 待ち時間: サーブ1本で約3分、5本を同時に流しても約3分（2026-12-24 実測）
+- 待ち時間: サーブ5本を同時に流して約3分、ストローク14本で約4分（2026-12-24 実測）
 
 セットアップ手順は [backend/README.md](backend/README.md) を参照。
 

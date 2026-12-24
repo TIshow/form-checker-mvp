@@ -5,6 +5,10 @@ Created: 2026-07-22
 GitHub: [#1](https://github.com/TIshow/form-checker-mvp/issues/1)
 関連コード: [core/kinematics.py](../../core/kinematics.py) `detect_phases`
 
+> **2026-12-24: ストロークの打点は打球音で決めるようにした**（`tools/find_strokes.py`。音が届くまでの
+> 遅れも引く）。コマ送りで見た時刻との差は平均 6.5 ms、標準偏差 4.8 ms（14本）。サーブはまだ
+> 手首の最高点で決めている。受け口は `Kinematics` の `known`。
+
 ---
 
 ## 背景 / 現状の問題

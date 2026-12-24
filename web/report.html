@@ -27,7 +27,7 @@
   td.num { white-space:nowrap; }
   tr:last-child td, tr:last-child th { border-bottom:0; }
   .scroll { overflow-x:auto; }
-  /* 描く局面の数は競技ごとに違う（テニス2、ゴルフ4）。--n は描くときに入れる */
+  /* 描く局面の数は競技ごとに違う（サーブ2、ストローク3、ゴルフ4）。--n と、狭い画面での --m は描くときに入れる */
   .poses { display:grid; grid-template-columns:repeat(var(--n),minmax(0,220px)); justify-content:center; gap:8px; }
   .poses figure { margin:0; } .poses figcaption { text-align:center; font-size:13px; color:var(--mute); }
   .key { display:inline-block; width:18px; height:4px; border-radius:2px; vertical-align:middle; margin-right:6px; }
@@ -36,12 +36,16 @@
   button { font:inherit; border:1px solid var(--line); border-radius:8px; background:#fff; padding:8px 16px; cursor:pointer; }
   button:focus-visible, textarea:focus-visible { outline:3px solid #0b7a5b55; }
   .alert { border-color:#d9a441; background:#fff8e8; }
+  /* 1日に2種類以上（フォアとバックなど）記録したときの切り替え */
+  nav { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:16px; }
+  nav a { padding:6px 14px; border:1px solid var(--line); border-radius:999px; background:#fff; color:inherit; text-decoration:none; }
+  nav a[aria-current] { background:var(--ink); border-color:var(--ink); color:#fff; }
   #printed { display:none; white-space:pre-wrap; }
-  @media (max-width:560px) { .poses { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+  @media (max-width:560px) { .poses { grid-template-columns:repeat(var(--m),minmax(0,1fr)); } }
   @media print {
     @page { size:A4; margin:10mm; }
     body { background:#fff; font-size:12px; } main { padding:0 1px; max-width:none; }
-    section { break-inside:avoid; margin-top:8px; padding:10px 12px; } button, textarea { display:none; }
+    section { break-inside:avoid; margin-top:8px; padding:10px 12px; } button, textarea, nav { display:none; }
     #printed { display:block; min-height:4em; }
     /* 生徒に渡す1枚に収める */
     h1 { font-size:20px; } h2 { font-size:14px; margin-bottom:6px; } .meta, thead th { font-size:11px; }
@@ -63,7 +67,7 @@ const num = (v, r) => v == null ? "—" : v.toFixed(r.digits);
 const unit = r => r.unit ? ` ${r.unit}` : "";
 
 function verdict(r) {
-  if (r.verdict === "no_data") return "この項目は測れませんでした";
+  if (r.verdict === "no_data") return "測れない本が多く、比べられません";
   if (r.verdict === "too_few") return "判定には本数が足りません";
   if (r.verdict === "within_noise") return "普段のばらつきの範囲内です";
   return r.diff > 0 ? "ばらつきを超えて増えました" : "ばらつきを超えて減りました";
@@ -102,32 +106,37 @@ function pose(a, b, { half, top }) {
     + (a ? draw(a, "#b3bec8", 0.028) : "") + draw(b, "#0b7a5b", 0.034) + `</svg>`;
 }
 
-function render(d, store) {
+function render(d, store, tabs) {
   const focus = d.rows.find(r => r.focus), rest = d.rows.filter(r => !r.focus);
   document.title = `レッスンレポート ${d.student} ${d.after.date}`;
   const first = !d.before;      // 最初の1回。比べる相手がいない
+  // 手が体に隠れるなどして測れなかった本数。残りだけの平均なので、必ず見せる
+  const lost = r => [[first ? "" : "前回は", r.before, d.before], [first ? "" : "今回は", r.after, d.after]]
+    .filter(([, v, s]) => s && v.length < s.n).map(([who, v, s]) => `${who}${s.n}本中${s.n - v.length}本が測れませんでした`).join("、");
+  const note = r => esc([r.note, lost(r)].filter(Boolean).join("。"));
   const few = first ? d.after.n < 5 : d.rows.some(r => r.verdict === "too_few");
-  const html = [`<header><div><h1>レッスンレポート</h1><div class="meta">${esc(d.domain_label)}　生徒 ${esc(d.student)}</div></div>
+  const html = [`${tabs}<header><div><h1>レッスンレポート</h1><div class="meta">${esc(d.domain_label)}　生徒 ${esc(d.student)}</div></div>
     <button id="print">印刷・PDFにする</button></header>
     <p class="meta">${first ? "" : `前回 ${day(d.before.date)}（${d.before.n}本） → 今回 `}${day(d.after.date)}（${d.after.n}本）</p>`];
-  if (d.demo) html.push(`<section class="alert"><b>見本です。</b>画面を確かめるためのもので、実際の2回の記録ではありません。</section>`);
+  if (d.demo) html.push(`<section class="alert"><b>見本です。</b>画面を確かめるためのもので、実際のレッスンの記録ではありません。</section>`);
+  if (d.note) html.push(`<section class="alert">${esc(d.note)}</section>`);
   if (!d.comparable) {
     html.push(`<section class="alert"><h2>今回は比べられません</h2><ul>${d.reasons.map(r => `<li>${esc(r)}</li>`).join("")}</ul>
       <p>このまま比べると、フォームの違いと見分けがつきません。</p></section>`);
   } else {
     if (focus) html.push(`<section><h2>${first ? "次回までのテーマ" : "前回決めたテーマ"}：${esc(focus.label)}</h2>
       <div class="big">${first ? "" : `<span class="was">${num(focus.before_mean, focus)}</span><span aria-hidden="true">→</span>`}<b>${num(focus.after_mean, focus)}</b><span>${esc(focus.unit)}</span></div>
-      <p class="verdict">${first ? "次回、この数字が変わったかを確かめます" : verdict(focus)}</p>${dots(focus)}<p class="meta">${esc(focus.note)}。点は1本ずつ、縦線は平均です。</p></section>`);
+      <p class="verdict">${first ? "次回、この数字が変わったかを確かめます" : verdict(focus)}</p>${dots(focus)}<p class="meta">${note(focus)}。点は1本ずつ、縦線は平均です。</p></section>`);
     const box = frame(first ? [d.after] : [d.before, d.after]);
     const phases = Object.keys(d.after.poses).filter(k => first || d.before.poses[k]);
     html.push(`<section><h2>${first ? "姿勢" : "姿勢の比較"}（${esc(d.view)}から）</h2>
       <p class="meta">${first ? "この日の普段の動きに最も近い1本です。" : `<span class="key" style="background:#b3bec8"></span>前回　<span class="key" style="background:#0b7a5b"></span>今回　それぞれ、その日の普段の動きに最も近い1本です。`}</p>
-      <div class="poses" style="--n:${phases.length}">${phases.map(k => `<figure>${pose(d.before?.poses[k], d.after.poses[k], box)}<figcaption>${esc(d.phase_labels[k] || k)}</figcaption></figure>`).join("")}</div></section>`);
+      <div class="poses" style="--n:${phases.length};--m:${phases.length === 3 ? 3 : 2}">${phases.map(k => `<figure>${pose(d.before?.poses[k], d.after.poses[k], box)}<figcaption>${esc(d.phase_labels[k] || k)}</figcaption></figure>`).join("")}</div></section>`);
     const cells = first
       ? r => [num(r.after_mean, r) + unit(r), r.after.length ? `${num(Math.min(...r.after), r)}〜${num(Math.max(...r.after), r)}${unit(r)}` : "—"]
       : r => [num(r.before_mean, r) + unit(r), num(r.after_mean, r) + unit(r)];
     html.push(`<section><h2>${focus ? "その他の数字" : first ? "今回の数字" : "数字の比較"}</h2><div class="scroll"><table><thead><tr><th>項目</th>${first ? "<th>平均</th><th>1本ずつの幅</th>" : "<th>前回</th><th>今回</th><th>判定</th>"}</tr></thead><tbody>
-      ${rest.map(r => `<tr><th scope="row">${esc(r.label)}<div class="meta">${esc(r.note)}</div></th>${cells(r).map(c => `<td class="num">${esc(c)}</td>`).join("")}${first ? "" : `<td>${verdict(r)}</td>`}</tr>`).join("")}
+      ${rest.map(r => `<tr><th scope="row">${esc(r.label)}<div class="meta">${note(r)}</div></th>${cells(r).map(c => `<td class="num">${esc(c)}</td>`).join("")}${first ? "" : `<td>${verdict(r)}</td>`}</tr>`).join("")}
       </tbody></table></div></section>`);
   }
   html.push(`<section><h2>コーチから</h2><textarea id="comment" aria-label="コーチのコメント" placeholder="次回までに意識すること"></textarea><div id="printed"></div></section>`);
@@ -144,13 +153,17 @@ function render(d, store) {
   document.getElementById("print").onclick = () => print();
 }
 
-const student = new URLSearchParams(location.search).get("student") || "";
+const query = new URLSearchParams(location.search), student = query.get("student") || "";
 try {
   if (!/^[A-Za-z0-9_-]+$/.test(student)) throw new Error("URL に ?student=<生徒の記号> を付けてください。");
   const res = await fetch(`data/lessons/${student}/report.json`);
   if (!res.ok) throw new Error(`${student} のレポートがまだありません。tools/lesson.py report で作れます。`);
-  const d = await res.json();
-  render(d, `report:${student}:${d.before?.date ?? "first"}:${d.after.date}`);
+  const { reports } = await res.json();
+  const n = Math.min(Math.max(parseInt(query.get("r")) || 0, 0), reports.length - 1), d = reports[n];
+  const name = r => `${r.domain_label}（${r.view}から）`;
+  const tabs = reports.length < 2 ? "" : `<nav aria-label="打ち方">${reports.map((r, i) =>
+    `<a href="?student=${student}&r=${i}"${i === n ? ' aria-current="page"' : ""}>${esc(name(r))}</a>`).join("")}</nav>`;
+  render(d, `report:${student}:${name(d)}:${d.before?.date ?? "first"}:${d.after.date}`, tabs);
 } catch (e) { app.innerHTML = `<p>${esc(e.message)}</p>`; }
 </script>
 </html>

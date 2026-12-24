@@ -34,7 +34,8 @@ __all__ = [
 def kinematics_for(joints: np.ndarray, fps: float, domain: str | None = None,
                    smooth_to_fps: float | None = None,
                    level_window: tuple[float, float] | None = None,
-                   anchor: bool = False):
+                   anchor: bool = False,
+                   known: dict[str, float] | None = None):
     """ドメインに利き側を決めさせて `Kinematics` を組み立てる。
 
     利き側の根拠は競技ごとに違う（サーブ=手首が高く上がる腕、
@@ -48,13 +49,15 @@ def kinematics_for(joints: np.ndarray, fps: float, domain: str | None = None,
                    鉛直として関節列を回す（カメラの傾きの較正）。
     anchor         計測には使わない（後方互換のため受け取るだけ）。足の固定は
                    `analyze_json` が**表示用の関節列にだけ**掛ける。
+    known          映像の音などで分かっている局面 {名前: 先頭からの秒数}。
     """
     d = domains.get(domain)
     joints = np.asarray(joints)
     if level_window is not None:
         joints, _ = level_from_upright(joints, level_window[0] * fps, level_window[1] * fps)
     joints = temporal_smooth(joints, window_for(fps, smooth_to_fps))
-    return d, Kinematics(joints, fps, side=d.side(joints))
+    return d, Kinematics(joints, fps, side=d.side(joints),
+                         known={k: s * fps for k, s in (known or {}).items()})
 
 
 def analyze(joints: np.ndarray, fps: float = 30.0,
@@ -76,13 +79,14 @@ def analyze_json(joints: np.ndarray, fps: float = 30.0,
                  domain: str | None = None,
                  smooth_to_fps: float | None = None,
                  level_window: tuple[float, float] | None = None,
-                 anchor: bool = False) -> dict:
+                 anchor: bool = False,
+                 known: dict[str, float] | None = None) -> dict:
     """Web が返す JSON 化可能な結果。指標・フィードバック・ビューア用の関節列。
 
     3D復元の外（サーバーのCPUやブラウザ）へ渡す境界。numpy を残さず、
     そのまま json.dumps できる形にする。
     """
-    d, kin = kinematics_for(joints, fps, domain, smooth_to_fps, level_window, anchor)
+    d, kin = kinematics_for(joints, fps, domain, smooth_to_fps, level_window, anchor, known)
     metrics = d.measure(kin, d.detect_phases(kin))
     # 表示用は足をピン留めして滑りを 0 にする。計測用（metrics と
     # measurement_joints）は生のまま。ピン留めは膝角を最大 12° 変えるので、

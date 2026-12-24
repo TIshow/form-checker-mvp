@@ -10,6 +10,8 @@
 ## 実装の状態
 
   tennis_serve     実装済み。TIER A 2件 / TIER B 2件
+  tennis_forehand  指標のみ。打点は打球音から（tools/find_strokes.py）
+  tennis_backhand  同上
   golf_swing       指標のみ。判定は出典を確認してから
   baseball_pitch   指標のみ。240fps 以上の撮影が前提
   baseball_swing   指標のみ。打撃。接地とインパクト（手の最速で代用）
@@ -27,16 +29,18 @@ from .baseball_swing import BaseballSwing
 from .golf_swing import GolfSwing
 from .opera_posture import OperaPosture
 from .tennis_serve import TennisServe
+from .tennis_stroke import TennisBackhand, TennisForehand
 
 #: 既定のドメイン。既存の呼び出しが引数なしで動くようにするため。
 DEFAULT = "tennis_serve"
 
 _REGISTRY = {d.name: d for d in (
-    TennisServe(), GolfSwing(), BaseballPitch(), BaseballSwing(), OperaPosture(),
+    TennisServe(), TennisForehand(), TennisBackhand(),
+    GolfSwing(), BaseballPitch(), BaseballSwing(), OperaPosture(),
 )}
 
-__all__ = ["get", "names", "DEFAULT",
-           "TennisServe", "GolfSwing", "BaseballPitch", "BaseballSwing", "OperaPosture"]
+__all__ = ["get", "names", "DEFAULT", "TennisServe", "TennisForehand", "TennisBackhand",
+           "GolfSwing", "BaseballPitch", "BaseballSwing", "OperaPosture"]
 
 
 def get(name: str | None = None):

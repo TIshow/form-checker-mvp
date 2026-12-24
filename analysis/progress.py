@@ -40,6 +40,9 @@ from domains.base import short
 ALPHA = 0.05
 #: これより組み合わせが多ければ、全列挙をやめて乱数で近似する
 MAX_EXACT = 20000
+#: 測れなかった本がこの割合を超えた指標は比べない。手が体に隠れた打球だけが抜けるなど、
+#: 残ったものの平均は偏っている
+MAX_MISSING = 0.2
 
 CHANGED, WITHIN, TOO_FEW, NO_DATA = "changed", "within_noise", "too_few", "no_data"
 
@@ -68,11 +71,11 @@ def smallest_p(na: int, nb: int) -> float:
     return (2 if na == nb else 1) / math.comb(na + nb, na)
 
 
-def progress_metrics(domain: str, view: str | None) -> list[str]:
-    """比べる指標。撮る向きのせいで測れない量は外す。"""
+def progress_metrics(domain: str, view: str | None, method: str | None = None) -> list[str]:
+    """比べる指標。撮る向きや復元の手法のせいで測れない量は外す。"""
     d = domains.get(domain)
     keys = getattr(d, "progress_metrics", None) or d.headline
-    skip = getattr(d, "unreliable_by_view", {}).get(view, ())
+    skip = (*getattr(d, "unreliable_by_view", {}).get(view, ()), *getattr(d, "unreliable_by_method", {}).get(method, ()))
     return [k for k in keys if k not in skip]
 
 
@@ -120,7 +123,9 @@ def compare(before: dict, after: dict) -> dict:
     for r in rows:
         a, b = np.array(r["before"]), np.array(r["after"])
         r["diff"] = float(b.mean() - a.mean()) if len(a) and len(b) else None
-        r["p"] = permutation_p(a, b) if len(a) >= 2 and len(b) >= 2 else None
+        seen = all(len(v) >= (1 - MAX_MISSING) * len(ses["swings"]) for v, ses in ((a, before), (b, after)))
+        r["p"] = permutation_p(a, b) if seen and len(a) >= 2 and len(b) >= 2 else None
+        r["verdict"] = None if seen else NO_DATA
 
     others = sorted((r for r in rows if not r["focus"] and r["p"] is not None), key=lambda r: r["p"])
     prev = 0.0
@@ -132,9 +137,9 @@ def compare(before: dict, after: dict) -> dict:
             r["p_adjusted"] = r["p"]
         family = 1 if r["focus"] else max(len(others), 1)
         na, nb = len(r["before"]), len(r["after"])
-        if not na or not nb:
-            r["verdict"] = NO_DATA
-        elif r["p"] is None or smallest_p(na, nb) * family > ALPHA:
+        if r["verdict"] == NO_DATA:
+            continue
+        if r["p"] is None or smallest_p(na, nb) * family > ALPHA:
             r["verdict"] = TOO_FEW
         else:
             r["verdict"] = CHANGED if r["p_adjusted"] <= ALPHA else WITHIN
@@ -152,7 +157,7 @@ def first(session: dict) -> dict:
 def _rows(themed: dict, before: dict | None, after: dict) -> tuple[str | None, list[dict]]:
     """(テーマ, 指標ごとの行)。テーマは `themed` の回に決めてあったもの。"""
     d = domains.get(after["domain"])
-    keys = progress_metrics(after["domain"], after.get("view"))
+    keys = progress_metrics(after["domain"], after.get("view"), after.get("method"))
     focus = themed.get("focus") if themed.get("focus") in keys else None
     rows = []
     for k in keys:
@@ -166,13 +171,19 @@ def _rows(themed: dict, before: dict | None, after: dict) -> tuple[str | None, l
 
 
 def representative(session: dict, keys: list[str]) -> int:
-    """その日の「いつもの1本」。各指標の中央値に最も近いスイングの番号。"""
-    table = np.array([[s["metrics"].get(k) if isinstance(s["metrics"].get(k), (int, float)) else np.nan
-                       for k in keys] for s in session["swings"]], float)
-    med = np.nanmedian(table, axis=0)
-    spread = np.nanstd(table, axis=0)
-    z = np.abs(table - med) / np.where(spread > 0, spread, np.inf)
-    return int(np.nansum(z, axis=1).argmin())
+    """その日の「いつもの1本」。各指標の中央値に最も近いスイングの番号。
+
+    測れなかった項目があるスイングは、姿勢の絵も崩れているので、ほかに無いときだけ選ぶ。
+    """
+    def table(keys):
+        return np.array([[s["metrics"].get(k) if isinstance(s["metrics"].get(k), (int, float)) else np.nan
+                          for k in keys] for s in session["swings"]], float)
+
+    T = table(keys)
+    spread = np.nanstd(T, axis=0)
+    z = np.nansum(np.abs(T - np.nanmedian(T, axis=0)) / np.where(spread > 0, spread, np.inf), axis=1)
+    lost = np.isnan(table(domains.get(session["domain"]).headline)).sum(axis=1)
+    return int(np.lexsort((z, lost))[0])
 
 
 def pose_images(joints: np.ndarray, frames: dict[str, int]) -> dict[str, list]:

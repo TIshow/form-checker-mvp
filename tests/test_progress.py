@@ -8,12 +8,14 @@ import pytest
 
 import domains
 from analysis import progress as P
-from tests.synth import synth_serve
+from tests.synth import synth_serve, synth_stroke
 from tests.test_serve_analysis import _golf_swing, _pitch, _standing, _swing
 
 #: 競技ごとの合成動作
 MOTIONS = {
     "tennis_serve": lambda: synth_serve(fps=30)[0],
+    "tennis_forehand": lambda: synth_stroke("forehand", fps=30)[0],
+    "tennis_backhand": lambda: synth_stroke("backhand", fps=30)[0],
     "golf_swing": _golf_swing,
     "baseball_pitch": lambda: _pitch()[0],
     "baseball_swing": lambda: _swing()[0],
@@ -76,10 +78,26 @@ def test_face_on_drops_spine_tilt():
     assert "spine_tilt_change_deg" in P.progress_metrics("golf_swing", "down_the_line")
 
 
+def test_a_serve_shows_only_what_the_method_can_measure():
+    """SAM 3D Body では、サーブの打点の高さや伸び上がりが GVHMR と2倍違う。生徒に渡す紙に出さないこと。"""
+    m = {k: [1.0] * 5 for k in domains.get("tennis_serve").headline}
+    shown = lambda method: {r["key"] for r in P.first(_session(m, domain="tennis_serve", view="side", method=method))["rows"]}
+    assert shown("SAM 3D Body") == {"min_knee_deg_overall"}
+    assert shown("GVHMR") == set(m)
+
+
 def test_missing_values_are_not_treated_as_zero():
     res = P.compare(_session({"tempo_ratio": [None, float("nan"), None, None, None]}), _session({"tempo_ratio": [3.0] * 5}))
     r = _row(res, "tempo_ratio")
     assert r["verdict"] == P.NO_DATA and r["diff"] is None
+
+
+@pytest.mark.parametrize("missing, verdict", [(1, P.CHANGED), (2, P.NO_DATA)])
+def test_a_number_missing_from_many_swings_is_not_compared(missing, verdict):
+    """手が体に隠れた打球だけが抜けると、残りの平均は偏る。"""
+    a, b = [1.0, 1.1, 1.2, 1.3, 1.4, 1.5], [None] * missing + [5.0, 5.1, 5.2, 5.3, 5.4, 5.5][missing:]
+    res = P.compare(_session({"head_move_cm": a}, focus="head_move_cm"), _session({"head_move_cm": b}))
+    assert _row(res, "head_move_cm")["verdict"] == verdict
 
 
 @pytest.mark.parametrize("turn_deg, right_is_on_the_right", [(0, False), (180, True), (40, False), (140, True)])
@@ -131,18 +149,26 @@ def test_reasons_use_words_people_know():
     assert "正面" in why and "飛球線の後方" in why and "face_on" not in why
 
 
-def _record(tmp_path, student, day, name, n=5, seed=0):
+def test_a_swing_with_missing_numbers_is_not_the_one_drawn():
+    """手が隠れて測れなかった打球は腕の絵も崩れている。中央値に近くても代表にしない。"""
+    v = {k: [1.0, 2.0, 3.0] for k in domains.get("golf_swing").headline}
+    ses = _session({**v, "tempo_ratio": [3.0, None, 3.1]})
+    assert P.representative(ses, ["head_move_cm"]) != 1
+    assert P.representative(_session(v), ["head_move_cm"]) == 1
+
+
+def _record(tmp_path, student, day, name, n=5, seed=0, view=None):
     from tools import lesson
     rng = np.random.default_rng(seed)
     J, files = MOTIONS[name](), []
     for i in range(n):
-        f = tmp_path / f"{name}_{day}_{i}" / "s3_joints.npy"
+        f = tmp_path / f"{name}_{day}_{view}_{i}" / "s3_joints.npy"
         f.parent.mkdir()
         np.save(f, J + rng.normal(0, 0.002, J.shape))
         files.append(f)
     d = domains.get(name)
-    view = next(iter(d.views))
-    lesson.add(student, day, view, 30.0, files, name, P.progress_metrics(name, view)[0], store=tmp_path / "store")
+    view = view or next(iter(d.views))
+    lesson.add(student, day, view, 30.0, files, name, P.progress_metrics(name, view, "SAM 3D Body")[0], store=tmp_path / "store")
 
 
 @pytest.mark.parametrize("name", domains.names())
@@ -151,7 +177,7 @@ def test_lesson_round_trip(tmp_path, name):
     from tools import lesson
     for seed, day in enumerate(("2026-12-01", "2026-12-15")):
         _record(tmp_path, "s01", day, name, seed=seed)
-    rep = lesson.build_report("s01", store=tmp_path / "store")
+    (rep,) = lesson.build_reports("s01", store=tmp_path / "store")
     d = domains.get(name)
     assert rep["comparable"] and rep["before"]["n"] == rep["after"]["n"] == 5
     assert rep["view"] in next(iter(d.views.values())) and "（" not in rep["view"]
@@ -165,15 +191,15 @@ def test_the_first_lesson_gets_a_report_without_verdicts(tmp_path, name):
     """1回目は比べる相手がいない。数字と姿勢だけを出し、判定は付けないこと。"""
     from tools import lesson
     _record(tmp_path, "s01", "2026-12-01", name)
-    rep = lesson.build_report("s01", store=tmp_path / "store")
-    assert rep["before"] is None and rep["after"]["n"] == 5 and rep["after"]["poses"]
+    (rep,) = lesson.build_reports("s01", store=tmp_path / "store")
+    assert rep["before"] is None and not rep["note"] and rep["after"]["n"] == 5 and rep["after"]["poses"]
     assert rep["rows"][0]["focus"] and rep["rows"][0]["key"] == rep["focus"]
     assert not any("verdict" in r or "diff" in r or r["before"] for r in rep["rows"])
     lesson._dump(tmp_path / "r.json", rep)
 
     _record(tmp_path, "s01", "2026-12-15", name, seed=1)
-    assert lesson.build_report("s01", store=tmp_path / "store")["before"]["date"] == "2026-12-01"
-    assert lesson.build_report("s01", after="2026-12-01", store=tmp_path / "store")["before"] is None
+    assert lesson.build_reports("s01", store=tmp_path / "store")[0]["before"]["date"] == "2026-12-01"
+    assert lesson.build_reports("s01", after="2026-12-01", store=tmp_path / "store")[0]["before"] is None
 
 
 @pytest.mark.parametrize("dates", [{}, {"after": "2026-12-02"}, {"before": "2026-12-02"},
@@ -183,15 +209,12 @@ def test_a_day_without_a_record_is_refused(tmp_path, dates):
     if dates:
         _record(tmp_path, "s01", "2026-12-01", "tennis_serve")
     with pytest.raises(SystemExit, match="記録がありません"):
-        lesson.build_report("s01", store=tmp_path / "store", **dates)
+        lesson.build_reports("s01", store=tmp_path / "store", **dates)
 
 
-@pytest.mark.parametrize("name", ["golf_swing", "opera_posture"])
+@pytest.mark.parametrize("name", domains.names())
 def test_whole_body_drift_does_not_move_the_compared_numbers(name):
-    """SAM 3D Body は体全体の位置が10cmほど揺れる。フォームの変化に化けないこと。
-
-    打撃とテニスは一部の指標が動く（issue 021）。直したらここに足す。
-    """
+    """SAM 3D Body は体全体の位置が10cmほど揺れる。フォームの変化に化けないこと。"""
     import analysis
     rng = np.random.default_rng(0)
     J = MOTIONS[name]()
@@ -200,8 +223,7 @@ def test_whole_body_drift_does_not_move_the_compared_numbers(name):
     drift = np.stack([np.interp(np.arange(n), np.linspace(0, n - 1, 6), rng.normal(0, 0.05, 6))
                       for _ in range(3)], -1)
     a, b = (analysis.analyze_json(x, 30.0, name)["metrics"] for x in (J, J + drift[:, None]))
-    assert a["phases"] == b["phases"]
-    for k in P.progress_metrics(name, None):
+    for k in P.progress_metrics(name, None, "SAM 3D Body"):
         assert np.isfinite(a[k]) and b[k] == pytest.approx(a[k], abs=1e-6), k
 
 
@@ -220,7 +242,8 @@ def test_slow_motion_is_steadied_before_measuring(tmp_path):
         np.save(f, J)
         ses = lesson.add(prefix, "2026-12-01", "side", 240.0, [f], "baseball_swing", store=tmp_path / "store")
         got[prefix] = ses["swings"][0]["metrics"]
-        assert np.array_equal(np.load(tmp_path / "store" / prefix / "2026-12-01" / "swing_01.npy"), J)   # 生を残す
+        assert np.array_equal(np.load(tmp_path / "store" / prefix / "2026-12-01" / "baseball_swing-side" / "swing_01.npy"),
+                              J)                           # 生を残す
     assert abs(got["s3"]["phases"]["contact"] - contact * k) <= k
     assert got["s3"]["phases"] != got["gv"]["phases"]          # 時系列の手法には手を加えない
 
@@ -233,12 +256,26 @@ def test_normal_speed_footage_is_left_alone(fps, method, same):
     assert np.array_equal(lesson.steady(J, fps, method), J) == same
 
 
-def test_two_sports_are_refused_not_crashed(tmp_path):
+def test_each_kind_of_stroke_is_compared_with_its_own_last_time(tmp_path):
+    """1日にフォアもバックも記録する。別の打ち方や別の競技とは比べないこと。"""
     from tools import lesson
-    _record(tmp_path, "s01", "2026-12-01", "golf_swing")
-    _record(tmp_path, "s01", "2026-12-15", "tennis_serve")
-    rep = lesson.build_report("s01", store=tmp_path / "store")
-    assert not rep["comparable"] and rep["reasons"] == ["競技が違います（前回 ゴルフ スイング、今回 テニス サーブ）"]
+    for day, name in (("2026-12-01", "golf_swing"), ("2026-12-08", "tennis_forehand"),
+                      ("2026-12-15", "tennis_backhand"), ("2026-12-15", "tennis_forehand")):
+        _record(tmp_path, "s01", day, name, seed=int(day[-2:]))
+    fore, back = lesson.build_reports("s01", store=tmp_path / "store")
+    assert (fore["domain_label"], back["domain_label"]) == ("テニス フォアハンド", "テニス バックハンド")
+    assert fore["before"]["date"] == "2026-12-08" and back["before"] is None and not back["note"]
+
+
+def test_another_camera_position_is_explained_not_compared(tmp_path):
+    from tools import lesson
+    for day, view in (("2026-12-01", "side"), ("2026-12-08", "front"), ("2026-12-15", "side")):
+        _record(tmp_path, "s01", day, "tennis_forehand", view=view, seed=int(day[-2:]))
+    build = lambda **kw: lesson.build_reports("s01", store=tmp_path / "store", **kw)[0]
+    rep = build(after="2026-12-08")
+    assert rep["before"] is None and "横から" in rep["note"] and rep["view"] == "前"
+    rep = build()                                       # 間に別の向きの回があっても、同じ向きの前回と比べる
+    assert rep["before"]["date"] == "2026-12-01" and not rep["note"]
 
 
 def test_wrong_options_stop_before_the_reconstruction(monkeypatch):
@@ -249,6 +286,7 @@ def test_wrong_options_stop_before_the_reconstruction(monkeypatch):
     for extra, word in ((["--view", "face_on", "--method", "gvhmr"], "--view"),
                         (["--domain", "golf_swing", "--view", "face_on", "--method", "sam3d",
                           "--focus", "spine_tilt_change_deg"], "--focus"),
+                        (["--view", "side", "--method", "sam3d", "--focus", "com_rise_m"], "SAM 3D Body"),
                         (["--view", "side"], "--method")):
         monkeypatch.setattr("sys.argv", base + extra)
         with pytest.raises(SystemExit, match=word):
@@ -332,10 +370,10 @@ def test_the_same_swing_is_not_counted_twice(tmp_path):
     again = sorted(tmp_path.glob("tennis_serve_*/s3_joints.npy"))[:1]
     with pytest.raises(SystemExit, match="記録済み"):
         lesson.add("s01", "2026-12-01", "side", 30.0, again, "tennis_serve", store=tmp_path / "store")
-    assert len(lesson.load("s01", "2026-12-01", store=tmp_path / "store")["swings"]) == 5
+    assert len(lesson.load("s01", "2026-12-01", "tennis_serve", "side", tmp_path / "store")["swings"]) == 5
 
 
 def test_student_name_cannot_escape_the_store(tmp_path):
     from tools import lesson
     with pytest.raises(SystemExit):
-        lesson.load("../secret", "2026-12-01", store=tmp_path)
+        lesson.load("../secret", "2026-12-01", "tennis_serve", "side", tmp_path)

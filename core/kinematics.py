@@ -58,13 +58,16 @@ class Kinematics:
     side  "R" / "L" … 利き側。**どちらかは競技が決める**（domains/ の責務）。
           サーブなら打点で高く上がる腕、投球なら投げる腕、ゴルフなら…と
           根拠が競技ごとに違うため、ここでは受け取るだけにしてある。
+    known 関節以外の手段（打球音など）で分かっている局面。名前 -> フレーム（小数でよい）。
     """
 
-    def __init__(self, joints: np.ndarray, fps: float = 30.0, side: str = "R"):
+    def __init__(self, joints: np.ndarray, fps: float = 30.0, side: str = "R",
+                 known: dict[str, float] | None = None):
         self.J = np.asarray(joints)
         self.fps = float(fps)
         self.F = self.J.shape[0]
         self.side = side
+        self.known = dict(known or {})
 
         self.up_ax, self.up_sign = detect_up_axis(self.J)
         self.com = compute_com(self.J)
@@ -85,6 +88,11 @@ class Kinematics:
         """利き側の関節インデックスを返す。"""
         right, left = SIDED[name]
         return right if self.side == "R" else left
+
+    def at(self, x: np.ndarray, frame: float) -> np.ndarray:
+        """フレームの境目に揃わない時刻の値。前後のフレームから補間する。"""
+        i = int(np.clip(np.floor(frame), 0, self.F - 2))
+        return x[i] + (x[i + 1] - x[i]) * (frame - i)
 
     def ground(self) -> float:
         """床の高さ。最も低い足の**中央値**。

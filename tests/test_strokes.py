@@ -1,0 +1,245 @@
+"""ラリーから1人の打球を見つけ、フォアとバックに分けて測る。"""
+import io
+import json
+from contextlib import contextmanager
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+import analysis
+from analysis import progress as P
+from core import skeleton as S
+from domains.tennis_stroke import stroke_of
+from tests.synth import CAMERAS, synth_stroke
+from tools import find_strokes as F
+from tools import lesson
+
+KINDS, HANDS = ("forehand", "backhand"), ("right", "left")
+
+
+def _measure(J, T, kind, fps=60.0, **kw):
+    return analysis.analyze_json(J, fps, f"tennis_{kind}", known={"contact": T["contact"]}, **kw)["metrics"]
+
+
+# -- 測る --------------------------------------------------------------------
+@pytest.mark.parametrize("sam3d", [True, False])
+@pytest.mark.parametrize("camera", CAMERAS)
+@pytest.mark.parametrize("hand", HANDS)
+@pytest.mark.parametrize("kind", KINDS)
+def test_every_camera_position_and_hand_gives_the_same_answer(kind, hand, camera, sam3d):
+    J, T = synth_stroke(kind, hand, camera, sam3d=sam3d)
+    assert stroke_of(J, hand) == f"tennis_{kind}"
+    m = _measure(J, T, kind)
+    assert m["racket_side"] == T["racket_side"]
+    side_on = camera.startswith("side")
+    got = {"height_cm": m["contact_height_cm"], "elbow_deg": m["elbow_at_contact_deg"], "turn_deg": m["shoulder_turn_deg"],
+           **({"ahead_cm": m["contact_ahead_cm"], "lean_net": m["lean_forward_deg"]} if side_on else
+              {"apart_cm": m["contact_apart_cm"], "lean_ball": m["lean_to_ball_deg"]})}
+    for k, v in got.items():
+        assert v == pytest.approx(T[k], abs=1.0), k
+    ph = m["phases"]
+    assert ph["takeback"] < ph["contact"] < ph["finish"] and abs(ph["contact"] / 60 - T["contact"]) < 0.01
+
+
+def test_contact_between_two_frames_is_not_rounded():
+    """30fps では1コマで手が25cm進む。音で決めた時刻をコマに丸めると、10cm以上狂うことがある。"""
+    for contact in (1.200, 1.208, 1.217, 1.225):
+        J, T = synth_stroke(camera="behind", fps=30.0, contact=contact)
+        assert _measure(J, T, "forehand", 30.0)["contact_apart_cm"] == pytest.approx(T["apart_cm"], abs=3)
+        J, T = synth_stroke(camera="side_right", fps=30.0, contact=contact)
+        assert _measure(J, T, "forehand", 30.0)["contact_ahead_cm"] == pytest.approx(T["ahead_cm"], abs=3)
+
+
+@pytest.mark.parametrize("away, seen", [(0.3, False), (-0.3, True)])
+def test_a_hand_behind_the_body_gives_no_contact_numbers(away, seen):
+    """カメラから見えない手の位置は、復元の推測。体の手前にあれば写っているので測る。"""
+    J, T = synth_stroke(camera="side_left")
+    i = int(T["contact"] * 60) + 1
+    J[i, S.R_WRIST] = (J[i, S.NECK] + J[i, S.PELVIS]) / 2 + [0, 0, away]
+    m = _measure(J, T, "forehand")
+    assert {np.isfinite(m[k]) for k in ("contact_ahead_cm", "contact_height_cm", "elbow_at_contact_deg")} == {seen}
+    assert all(np.isfinite(m[k]) for k in ("knee_min_deg", "shoulder_turn_deg", "lean_forward_deg"))
+
+
+def test_a_leg_lifted_while_running_is_not_a_deep_knee_bend():
+    J, T = synth_stroke()
+    m = _measure(J, T, "forehand")
+    i = int((T["contact"] - 0.1) * 60)
+    J[i, [S.L_ANKLE, S.L_FOOT]] += [0, -0.5, 0.3]                       # 左足を後ろへ高く上げる（上は -Y）
+    assert _measure(J, T, "forehand")["knee_min_deg"] == pytest.approx(m["knee_min_deg"], abs=0.5)
+
+
+def test_a_backhand_among_forehands_is_pointed_out():
+    ses = []
+    for mix in ((), (2,)):
+        swings = []
+        for i in range(5):
+            J, T = synth_stroke("backhand" if i in mix else "forehand")
+            swings.append({"metrics": _measure(J, T, "forehand")})
+        ses.append({"domain": "tennis_forehand", "view": "behind", "method": "SAM 3D Body", "fps": 60.0, "swings": swings})
+    assert P.comparable(ses[0], ses[0]) == []
+    assert "今回の3本目" in P.comparable(*ses)[0]
+
+
+@pytest.mark.parametrize("view", F.VIEWS)
+def test_five_strokes_are_enough_for_a_verdict(view):
+    """指標を増やしすぎると、補正で「何が起きても本数不足」になる。テーマを決めない回でも判定できること。"""
+    for kind in KINDS:
+        keys = P.progress_metrics(f"tennis_{kind}", view)
+        assert P.smallest_p(5, 5) * len(keys) <= P.ALPHA
+        assert ("contact_ahead_cm" in keys) == (view == "side") and ("contact_apart_cm" in keys) == (view == "front")
+
+
+# -- 見つける ----------------------------------------------------------------
+def _seen(J, camera="behind", wide=1920, high=1080, torso_px=150):
+    """3Dの動きを、カメラに写った2Dの点にする。"""
+    order = (S.HEAD, S.NECK, S.L_SHOULDER, S.R_SHOULDER, S.L_ELBOW, S.R_ELBOW, S.L_WRIST, S.R_WRIST, S.PELVIS,
+             S.L_HIP, S.R_HIP, S.L_KNEE, S.R_KNEE, S.L_ANKLE, S.R_ANKLE)
+    return J[:, order, :2] * torso_px / 0.42 + [wide / 2, high * 0.75]
+
+
+@pytest.mark.parametrize("camera", CAMERAS)
+@pytest.mark.parametrize("hand", HANDS)
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_2d_guess_agrees_with_the_real_stroke(kind, hand, camera):
+    J, T = synth_stroke(kind, hand, camera, fps=30.0)
+    t = np.arange(len(J)) / 30.0
+    assert F.kind_of(t, _seen(J), T["contact"], camera.split("_")[0], hand) == kind
+
+
+def _sound(at, seconds, sr=22050, loud=1.0, seed=0):
+    """背景の雑音に、短く鋭い音を足したもの。"""
+    rng = np.random.default_rng(seed)
+    x = rng.normal(0, 0.01, int(seconds * sr))
+    for a in at:
+        n = int(0.02 * sr)
+        i = int(a * sr)
+        x[i:i + n] += rng.normal(0, 0.5, n) * np.exp(-np.arange(n) / (0.004 * sr))
+    return (x * loud).astype(np.float32)
+
+
+@pytest.mark.parametrize("loud", [1.0, 0.02])
+def test_hit_sounds_are_timed_within_half_a_frame(loud):
+    at = [2.0, 7.513, 63.25]                                            # 1分ごとの区切りもまたぐ
+    times, strength = F.hits(_sound(at, 70, loud=loud), 22050)
+    strong = times[strength > F.MIN_SOUND]
+    assert len(strong) == 3 and np.allclose(strong, at, atol=0.008)
+
+
+def _rally(gap=2.0):
+    """ラリー: 3秒に本人のフォア、5秒に相手の打球（本人は動かない）、7秒に本人のバック、9秒は素振り。"""
+    rest = synth_stroke("forehand")[0][:1]
+    J = np.repeat(rest, 11 * 30, axis=0)
+    for kind, contact in (("forehand", 3.0), ("backhand", 7.0), ("forehand", 9.0)):
+        j, T = synth_stroke(kind, fps=30.0, contact=1.2)
+        i = int(round((contact - T["contact"]) * 30))
+        J[i:i + len(j)] = j
+    return np.arange(len(J)) / 30.0, _seen(J)
+
+
+def test_only_the_players_own_hits_are_taken():
+    t, xy = _rally()
+    late = F.sound_delay(150, 1920)
+    sound = F.hits(_sound([3.0 + late, 5.0, 7.0 + late], 11), 22050)
+    got = F.strokes(t, xy, sound, 1920, 1080, "behind", "right")
+    assert [(c["kind"], c["problem"]) for c in got] == [("forehand", None), ("backhand", None)]
+    assert [c["contact"] for c in got] == pytest.approx([3.0, 7.0], abs=0.01)      # 音の遅れを戻している
+
+
+@pytest.mark.parametrize("why, spoil", [
+    ("別の人か場面", lambda xy: xy.__setitem__((slice(88, None), slice(None), 0), xy[88:, :, 0] + 500)),
+    ("見えなくなる", lambda xy: xy.__setitem__(slice(75, 84), np.nan)),
+    ("画面の端", lambda xy: xy.__setitem__((..., 0), xy[..., 0] - 900)),
+    ("足が見えていない", lambda xy: xy.__setitem__((slice(None), F.ANKLES), np.nan)),
+])
+def test_strokes_that_cannot_be_rebuilt_are_set_aside(why, spoil):
+    t, xy = _rally()
+    assert F.problem(t, xy, 3.0, 1920) is None
+    spoil(xy)
+    assert why in F.problem(t, xy, 3.0, 1920)
+
+
+def test_a_passer_by_does_not_take_over():
+    """追っている人より大きく写る人が横切っても、追う相手を変えない。"""
+    t, xy = _rally()
+    person = lambda q: np.concatenate([q, np.ones((15, 1))], axis=1).tolist()
+    frames = [{"t": a, "people": [person(q)] + ([person(q * 2 - [0, 800])] if 40 < i < 60 else [])}
+              for i, (a, q) in enumerate(zip(t, xy))]
+    assert np.allclose(F.follow(frames), xy)
+
+
+# -- 記録する ------------------------------------------------------------------
+@pytest.fixture
+def rally(monkeypatch, tmp_path):
+    """切り出したフォルダと、クラウドの代わり。(本当の打ち方, 2Dの目安) を1本ずつ渡す。"""
+    made, sent, folder = {}, [], tmp_path / "clips"
+    folder.mkdir()
+
+    def cut(*strokes, stranger=()):
+        rows = []
+        for n, (real, guess) in enumerate(strokes, 1):
+            J, T = synth_stroke(real or "forehand", camera="side_right", fps=30.0)
+            J = (J if real else J[:1].repeat(len(J), axis=0)) + np.random.default_rng(n).normal(0, 0.001, J.shape)
+            name = f"{n:02d}_{guess or 'unknown'}.mp4"
+            (folder / name).write_bytes(bytes([n]))
+            box = [0, 0, 300, 1080] if n in stranger else [800, 200, 1200, 1000]
+            made[name] = {"s3_joints.npy": J, "s3_boxes.npy": np.array([box] * len(J), float)}
+            rows.append({"no": n, "kind": guess, "clip": name, "contact_in_clip": T["contact"], "where": [0.5, 0.5]})
+        (folder / "strokes.json").write_text(json.dumps({"view": "side", "hand": "right", "fps": 30, "strokes": rows}))
+
+    @contextmanager
+    def fake(method):
+        def send(video):
+            sent.append(int(video.name[:2]))
+            out = {}
+            for name, a in made[video.name].items():
+                np.save(buf := io.BytesIO(), a)
+                out[name] = buf.getvalue()
+            return out
+        yield send
+
+    monkeypatch.setattr(lesson, "cloud", fake)
+    monkeypatch.setattr(lesson, "video_info", lambda p: {"seconds": 1.9, "fps": 30.0, "width": 1920, "height": 1080})
+    run = lambda drop=(), **kw: {ses["domain"][7:]: ses for ses in lesson.add_clips(
+        "s01", "2026-12-24", folder, "sam3d", set(drop), store=tmp_path / "store", **kw)}
+    return SimpleNamespace(cut=cut, run=run, sent=sent, store=tmp_path / "store")
+
+
+FORE, BACK = ("forehand",) * 2, ("backhand",) * 2
+
+
+def test_clips_are_sorted_by_the_3d_motion_not_the_2d_guess(rally):
+    rally.cut(FORE, ("forehand", "backhand"), ("backhand", None), ("forehand", "overhead"), FORE)
+    got = rally.run(drop=[5])
+    assert sorted(rally.sent) == [1, 2, 3]                              # 頭上と、外した番号は送らない
+    assert {k: len(v["swings"]) for k, v in got.items()} == {"forehand": 2, "backhand": 1}
+    assert got["forehand"]["swings"][0]["known"] == {"contact": 1.21}
+    reports = lesson.build_reports("s01", store=rally.store)
+    assert [(r["domain_label"], r["after"]["n"]) for r in reports] == [("テニス フォアハンド", 2), ("テニス バックハンド", 1)]
+
+
+def test_clips_of_someone_else_or_without_a_swing_are_left_out(rally, capsys):
+    rally.cut(FORE, FORE, (None, "forehand"), stranger=(2,))
+    assert len(rally.run()["forehand"]["swings"]) == 1
+    said = capsys.readouterr().out
+    assert "2番は、別の人" in said and "3番は、フォアかバックか分からない" in said
+
+
+def test_a_wrong_number_can_be_taken_out_later(rally):
+    rally.cut(FORE, FORE, BACK)
+    assert set(rally.run()) == set(KINDS)
+    with pytest.raises(SystemExit, match="--redo"):                     # 黙って二重に数えない
+        rally.run(drop=[2])
+    assert len(rally.run(drop=[2, 3], redo=True)["forehand"]["swings"]) == 1
+    assert [r[1] for r in lesson.recorded("s01", rally.store)] == ["tennis_forehand"]      # 外したバックは残らない
+    assert len(rally.sent) == 3                                         # 復元はやり直さない
+
+
+def test_a_long_rally_is_sampled_evenly():
+    """上限を超えたら、始めの数本ではなく、始めから終わりまで均等に選ぶ。"""
+    many = [{"no": n, "kind": "forehand", "clip": f"{n:02d}_forehand.mp4"} for n in range(1, 21)]
+    many.append({"no": 21, "kind": "forehand", "clip": None})           # 切り出せなかったもの
+    assert [c["no"] for c in lesson.pick(many, set(), 5)] == [1, 6, 11, 15, 20]
+    with pytest.raises(SystemExit, match="99"):
+        lesson.pick(many, {99}, 5)
