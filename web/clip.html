@@ -37,6 +37,7 @@
   td.na { color:var(--mute); font-weight:400; font-size:14px; }
   .dir { color:var(--mute); font-size:12px; }
   .note { color:var(--mute); font-size:13px; margin-top:10px; }
+  .top { float:right; color:var(--mute); }
   .finding { border-left:3px solid var(--accent, #4a9); padding:6px 10px; margin:8px 0; }
   #coach h3 { font-size:14px; margin:14px 0 6px; }
   .warn { background:#2a1f14; border:1px solid #7c5a1e; color:var(--warn);
@@ -45,6 +46,7 @@
 </style>
 
 <main>
+  <a class="top" href="./">一覧</a>
   <h1 id="title">読み込み中…</h1>
   <p class="sub" id="sub"></p>
 
@@ -110,6 +112,7 @@
 </script>
 <script type="module">
 import { createPane, toDisplayDir } from "./skeleton.js";
+import { esc } from "./coach.js";
 
 const $ = id => document.getElementById(id);
 const hex = n => "#" + n.toString(16).padStart(6, "0");
@@ -220,7 +223,6 @@ function audioSummary(clip) {
 async function coachPanel(base) {
   let c;
   try { const r = await fetch(base + "coach.json"); if (!r.ok) return; c = await r.json(); } catch (e) { return; }
-  const esc = s => String(s ?? "").replace(/[&<>]/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[ch]));
   const imp = (c.improvements || []).map(i =>
     `<div class="finding"><b>${esc(i.title)}</b> <span class="meta">［根拠 ${esc(i.evidence_id)}・確信 ${esc(i.confidence)}］</span>`
     + `<div class="meta">${esc(i.metric)}: ${esc(i.observed)}</div>`

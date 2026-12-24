@@ -1,8 +1,11 @@
-"""GVHMR を Modal のサーバーレスGPUで動かす（CLI と Web の両方）。
+"""GVHMR を Modal のサーバーレスGPUで動かす（issue #2）。
 
 Colab で確定した環境レシピをそのまま Modal Image に焼き、毎回の環境再構築を無くす。
 GPUを使うのは3D復元のみで、24関節を返す。重心・角度・フィードバックの導出は
-analysis 側（純numpy）の責務。issue #2（Modal化）と issue #3 フェーズA（HTTP化）。
+analysis 側（純numpy）の責務。
+
+ふだんは `tools/lesson.py` が呼ぶ（SAM 3D Body と組み合わせる。`pipeline/reconstruction.py`）。
+このファイルだけを動かすのは、GVHMR の結果だけを見たいとき。
 
 ## 準備（初回のみ）
 
@@ -15,12 +18,12 @@ analysis 側（純numpy）の責務。issue #2（Modal化）と issue #3 フェ�
   modal volume put gvhmr-assets \
       ~/Desktop/gvhmr_body_models/SMPLX_NEUTRAL.npz /checkpoints/body_models/smplx/SMPLX_NEUTRAL.npz
 
-## CLI（ローカルで解析）
+## 1本だけ復元する
 
-  modal run backend/reconstruct.py --video temp_my_serve.mp4
-  # → gv_joints.npy / gv_pose.npz / レンダ動画 render_*.mp4 がカレントに返る
+  modal run backend/reconstruct.py --video videos/tennis/temp_my_serve.mp4 --out output/serve
+  # → gv_joints.npy / gv_pose.npz / レンダ動画 render_*.mp4 が --out に返る
   #   gv_pose.npz = 関節の回転（アバターへのリターゲット用。issue #5）
-  # → python -m analysis --joints gv_joints.npy --fps 60 --save output
+  # → python -m analysis --joints output/serve/gv_joints.npy --fps 60 --save output/serve
 
 ## 投げる前に: 動作の部分だけ切り出す（--start / --end）
 
@@ -45,13 +48,6 @@ demo.py は `-s`（静止カメラ）で呼んでいる。カメラが動く素�
 人物の動きとして世界座標に足し込まれ、跳躍や水平移動が信用できなくなる。
 
   python tools/camera_motion.py X.mp4 --start 4.8 --end 10.3
-
-## Web（ブラウザから。issue #3）
-
-  modal deploy backend/reconstruct.py
-  # POST <workspace>--serve-api.modal.run/submit  {video_b64, fps} → {job_id}
-  # GET  ...                        /result?job_id=...  → {status, result}
-  #   result = 指標・フィードバック・関節列(3Dビューア用)・重ね合わせ動画(base64)
 """
 
 from __future__ import annotations
@@ -64,7 +60,7 @@ GVHMR = "/root/GVHMR"
 ASSETS = "/assets"  # Volume のマウント先。中に checkpoints/ を置く
 
 # --------------------------------------------------------------------------
-# Image — P0 で確定したレシピ（memory: redesign-direction の確定レシピ）
+# Image — 動くことを確かめたレシピ（docs/issues/002）
 #   Python 3.10 / torch 2.3.0+cu121 / chumpy は --no-build-isolation /
 #   GVHMR の `from turtle import` バグを除去 / requirements.txt は無改変
 # --------------------------------------------------------------------------
@@ -86,12 +82,9 @@ image = (
         f"cd {GVHMR} && pip install -e .",
         "pip install huggingface_hub",
     )
-    # analysis（純numpy）をイメージに含める。run_job がサーバー側で指標を導出するため。
-    .add_local_python_source("analysis", "core", "domains")
+    # レンズの計算（core.geometry）を、起動のたびに手元から載せる。ここを変えても、イメージは作り直されない
+    .add_local_python_source("core")
 )
-
-# Web エンドポイント用の軽量イメージ（GPU不要。fastapi だけ）
-web_image = modal.Image.debian_slim().pip_install("fastapi[standard]")
 
 app = modal.App("gvhmr-reconstruct")
 vol = modal.Volume.from_name("gvhmr-assets", create_if_missing=True)
@@ -292,16 +285,27 @@ def _with_boxes(src: str, boxes: list, lens_mm: float | None) -> dict:
          "cam_angvel": demo.compute_cam_angvel(still), "f_imgseq": features}, static_cam=True))
 
 
-def _gvhmr(video_bytes: bytes, name: str, start: float | None = None, end: float | None = None,
-           boxes: list | None = None, lens_mm: float | None = None) -> dict:
-    """GVHMR を実行する。コンテナ内で動く純ヘルパーで、CLI用 reconstruct と Web用 run_job が共有する。
+@app.function(image=image, gpu="T4", volumes={ASSETS: vol}, timeout=900)
+def reconstruct(video_bytes: bytes, name: str,
+                start: float | None = None, end: float | None = None,
+                boxes: list | None = None, lens_mm: float | None = None) -> dict:
+    """1本の動画を復元し、{ファイル名: 中身} を返す。**カメラが止まっていること。**
 
-    静止カメラ前提。joints は世界座標（y が上）、camera はカメラ座標（+Z が奥）の24関節 (F,24,3) [m]。
+    gv_joints.npy は世界座標（y が上）、gv_cam_joints.npy はカメラ座標（+Z が奥）の24関節 (F,24,3) [m]。
+
+    boxes は、復元する人を囲む枠 [左, 上, 右, 下] [px] をコマの順に並べたもの。lens_mm はレンズの焦点距離
+    （35mm 判換算）。どちらも `pipeline/reconstruction.py` が渡す。boxes があるときは、レンダ動画を作らない。
     """
+    import io
     import time
 
     import numpy as np
     import torch
+
+    def packed(save, *args, **kw) -> bytes:
+        buf = io.BytesIO()
+        save(buf, *args, **kw)
+        return buf.getvalue()
 
     t_start = time.time()
     src = _prepare(video_bytes, name, start, end)
@@ -320,117 +324,8 @@ def _gvhmr(video_bytes: bytes, name: str, start: float | None = None, end: float
     # T4 は $0.000164/秒（modal.com/pricing）。コンテナ起動分は別途上乗せ。
     print(f"joints {joints.shape}  pose {{{', '.join(f'{k}:{tuple(v.shape)}' for k, v in pose.items())}}}")
     print(f"[TIMING] {elapsed:.1f}s ≒ ${elapsed * 0.000164:.4f} (T4, 起動分は別)")
-    return {"joints": joints, "camera": camera, "pose": pose, "renders": renders, "fps": video_fps}
-
-
-@app.function(image=image, gpu="T4", volumes={ASSETS: vol}, timeout=900)
-def reconstruct(video_bytes: bytes, name: str,
-                start: float | None = None, end: float | None = None,
-                boxes: list | None = None, lens_mm: float | None = None) -> dict:
-    """CLI用。関節・回転・レンダ動画を返す（`modal run` → ローカル保存）。
-
-    boxes は、復元する人を囲む枠 [左, 上, 右, 下] [px] をコマの順に並べたもの。lens_mm はレンズの焦点距離
-    （35mm 判換算）。どちらも `tools/lesson.py` が渡す。boxes があるときは、レンダ動画を作らない。
-    """
-    import io
-
-    import numpy as np
-
-    def packed(save, *args, **kw) -> bytes:
-        buf = io.BytesIO()
-        save(buf, *args, **kw)
-        return buf.getvalue()
-
-    out = _gvhmr(video_bytes, name, start, end, boxes, lens_mm)
-    return {"gv_joints.npy": packed(np.save, out["joints"]),
-            "gv_cam_joints.npy": packed(np.save, out["camera"]),
-            "gv_pose.npz": packed(np.savez, **out["pose"]),     # アバター用の回転（issue #5）
-            "_fps": str(out["fps"] or ""), **out["renders"]}
-
-
-@app.function(image=image, gpu="T4", volumes={ASSETS: vol}, timeout=900)
-def run_job(video_bytes: bytes, name: str, fps: float) -> dict:
-    """Web用。復元 → analysis で指標・フィードバックを導出し JSON で返す。
-
-    「現実+3Dメッシュの重ね合わせ」動画(incam)も base64 で同梱する
-    （フォームの当てはまりを目で確認できるため）。
-    アバター用の回転(pose)も載せる（issue #5）。指標の導出には使わない。
-    """
-    import base64
-
-    import analysis
-
-    out = _gvhmr(video_bytes, name)
-    joints, pose, renders, video_fps = (out[k] for k in ("joints", "pose", "renders", "fps"))
-    # 申告 fps より、動画から読めた値を優先する（取り違えを防ぐ）。
-    # ただしスローモーション動画では実撮影レートの方が高いため、
-    # 申告値が検出値より大きい場合は申告を尊重する。
-    used = float(fps) if (video_fps is None or float(fps) > video_fps + 1) else video_fps
-    res = analysis.analyze_json(joints, used)
-    res["video_fps"] = video_fps
-    res["fps_used"] = used
-
-    # 回転はアバター表示専用。analysis（指標）は関節位置のみで完結させる。
-    res["pose"] = {k: v.round(5).tolist() for k, v in pose.items()}
-
-    # 横並び(horiz) = 左:元動画+3Dメッシュ重ね / 右:別角度の3D。両方見える版を優先。
-    def pick(rs):
-        for key in ("horiz",):
-            v = next((v for k, v in rs.items() if key in k), None)
-            if v:
-                return v
-        v = next((v for k, v in rs.items() if "incam" in k), None)
-        return v or (next(iter(rs.values()), None) if rs else None)
-
-    overlay = pick(renders)
-    if overlay is not None:
-        res["overlay_video_b64"] = base64.b64encode(overlay).decode()
-    return res
-
-
-# --------------------------------------------------------------------------
-# Web API（非同期）
-#
-# 復元は数分かかるため、投入と取得を分ける:
-#   POST /submit  … 動画(base64)を受けてジョブを投入し job_id を返す（即時）
-#   GET  /result  … job_id の状態を返す（pending / done+結果 / error）
-#
-# ブラウザから叩くため CORS を許可する。単一の ASGI アプリにまとめると
-# CORS ミドルウェアを付けられ、URL も1つで済む。
-# --------------------------------------------------------------------------
-@app.function(image=web_image)
-@modal.asgi_app(label="serve-api")
-def web():
-    from fastapi import FastAPI
-    from fastapi.middleware.cors import CORSMiddleware
-
-    api = FastAPI(title="Tennis serve analysis")
-    api.add_middleware(
-        CORSMiddleware, allow_origins=["*"],
-        allow_methods=["*"], allow_headers=["*"],
-    )
-
-    @api.post("/submit")
-    def submit(item: dict):
-        """item = {video_b64: str, name?: str, fps?: float}"""
-        import base64
-
-        data = base64.b64decode(item["video_b64"])
-        call = run_job.spawn(
-            data, item.get("name", "serve.mp4"), float(item.get("fps", 30.0)))
-        return {"job_id": call.object_id}
-
-    @api.get("/result")
-    def result(job_id: str):
-        fc = modal.FunctionCall.from_id(job_id)
-        try:
-            return {"status": "done", "result": fc.get(timeout=0)}
-        except TimeoutError:
-            return {"status": "pending"}
-        except Exception as e:  # ジョブ内で失敗した場合
-            return {"status": "error", "message": str(e)}
-
-    return api
+    return {"gv_joints.npy": packed(np.save, joints), "gv_cam_joints.npy": packed(np.save, camera),
+            "gv_pose.npz": packed(np.savez, **pose), "_fps": str(video_fps or ""), **renders}
 
 
 @app.local_entrypoint()

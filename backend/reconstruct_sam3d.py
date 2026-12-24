@@ -2,7 +2,7 @@
 
     modal run backend/reconstruct_sam3d.py::fetch_checkpoints          # 初回のみ。重みを Volume へ
     modal run backend/reconstruct_sam3d.py::explore                    # API と重みの在処を確認
-    modal run backend/reconstruct_sam3d.py --video videos/baseball/x.mp4 --out output_s3
+    modal run backend/reconstruct_sam3d.py --video videos/baseball/x.mp4 --out output/x_s3
 
 GVHMR 版（`reconstruct.py`）と両方動かし、`core/combine.py` で1つに組み合わせる（issue 021「復元の選び方」）。
 SAM 3D Body から取るのは、画面の上の位置と体の表面。
@@ -92,7 +92,7 @@ image = (
         f"ln -sfn {GEMX}/third_party/soma/assets inputs/soma_assets",
     )
     .env({"PYOPENGL_PLATFORM": "egl", "EGL_PLATFORM": "surfaceless"})
-    .add_local_python_source("analysis", "core", "domains")
+    .add_local_python_source("core")        # 起動のたびに手元から載せる。ここだけは、変えても作り直しにならない
 )
 
 app = modal.App("sam3d-reconstruct")
@@ -371,7 +371,7 @@ def reconstruct(video_bytes: bytes, name: str,
 
 
 @app.local_entrypoint()
-def main(video: str, out: str = "output_s3",
+def main(video: str, out: str = "output/s3",
          start: float | None = None, end: float | None = None):
     video_path = Path(video)
     data = video_path.read_bytes()

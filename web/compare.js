@@ -82,7 +82,7 @@ async function loadServe() {
       row("timing", "打点のタイミング", "秒", 2, "重心がいちばん高いときより、後なら＋", (m) => m.contact_vs_compeak_s, true),
       row("lean", "打点での体の傾き", "°", 0, "まっすぐ立つと0", (m) => m.trunk_lean_at_contact_deg)],
     warnings: both.flatMap((d) => (d.quality?.issues || []).map((t) => `「${d.label}」の素材：${t}`)),
-    links: [["index.html", "1本だけの解析"]],
+    links: [],
     about: ["骨格は復元した実寸なので、体格の差もそのまま出ます。体格の差を消して動きだけを比べたいときは、アバターに切り替えてください。",
       "沈み込みと打点が同時に来るように、時間の長さを合わせています。"],
   };
@@ -255,7 +255,7 @@ async function main() {
   document.title = set.heading;
   $("title").textContent = set.heading;
   $("sub").textContent = set.sub;
-  $("links").innerHTML = set.links.map(([url, text]) => `<a href="${esc(url)}">${esc(text)}</a>`).join("　");
+  $("links").innerHTML = [...set.links, ["./", "一覧"]].map(([url, text]) => `<a href="${esc(url)}">${esc(text)}</a>`).join("　");
   $("about").innerHTML = set.about.map((t) => `<p>${esc(t)}</p>`).join("");
   // 作る側（tools/）は **強調** 付きで文を書く。安全な形にしてから、太字だけ戻す
   $("notice").innerHTML = set.warnings.map((t) => `<div class="warn">${esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")}</div>`).join("");
