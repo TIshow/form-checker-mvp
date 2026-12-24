@@ -183,3 +183,126 @@ def synth_stroke(kind: str = "forehand", hand: str = "right", camera: str = "beh
     return J, {"contact": contact, "racket_side": "RL"[hit], "ahead_cm": ahead * 100, "apart_cm": apart * 100,
                "height_cm": (arm[2][1] - 0.02) * 100, "elbow_deg": float(np.degrees(np.arccos(cos))), "turn_deg": turn_deg,
                "lean_net": lean_net, "lean_ball": lean_ball}
+
+
+def synth_golf(n=90, idle=0, finish_high=True):
+    """アドレス → トップ → インパクト → フィニッシュ の合成スイング。
+
+    `finish_high` はフィニッシュで手がトップより高く上がる、実際のゴルフで
+    普通に起きる形。これを入れないと下のバグを再現できない。
+    """
+    F = n + idle
+    J = np.zeros((F, 24, 3))
+    for j, h in {0: .95, 1: .90, 2: .90, 3: 1.05, 4: .50, 5: .50, 6: 1.15,
+                 7: .08, 8: .08, 9: 1.25, 10: .02, 11: .02, 12: 1.45,
+                 13: 1.42, 14: 1.42, 15: 1.65, 16: 1.40, 17: 1.40}.items():
+        J[:, j, 1] = h
+    J[:, [1, 4, 7, 10, 13, 16], 0] = -0.18
+    J[:, [2, 5, 8, 11, 14, 17], 0] = 0.18
+
+    t = np.clip((np.arange(F) - idle) / max(n - 1, 1), 0, 1)
+    # ダウンスイングが最も速い（実際のスイングと同じ）。ここが最速でないと
+    # 「手の最高速＝インパクト」の代用が成り立たない
+    top_t, imp_t = 0.35, 0.55
+    top_h, imp_h = 1.70, 0.78
+    fin_h = 2.00 if finish_high else 1.50
+    h = np.where(t <= top_t, 0.80 + (top_h - 0.80) * (t / top_t),
+        np.where(t <= imp_t, top_h - (top_h - imp_h) * ((t - top_t) / (imp_t - top_t)),
+                 imp_h + (fin_h - imp_h) * ((t - imp_t) / (1 - imp_t))))
+    h[:idle] = 0.80
+    # フォロースルーで手は左肩（リード側）の上へ。side() はここを見る
+    side_shift = np.where(t > imp_t, -0.30 * (t - imp_t) / (1 - imp_t), 0.0)
+    for w, dx in ((20, -.10), (21, .10), (22, -.12), (23, .12)):
+        J[:, w, 1] = h
+        J[:, w, 0] = dx + side_shift
+    # トップまでは左腕(リード)が伸び右肘が曲がる。フィニッシュでは入れ替わる
+    lead = t <= imp_t
+    J[:, 18, 1] = np.where(lead, (J[:, 16, 1] + J[:, 20, 1]) / 2,
+                           (J[:, 16, 1] + J[:, 20, 1]) / 2 + 0.12)
+    J[:, 19, 1] = np.where(lead, (J[:, 17, 1] + J[:, 21, 1]) / 2 + 0.12,
+                           (J[:, 17, 1] + J[:, 21, 1]) / 2)
+    J[:, 18, 0], J[:, 19, 0] = -0.14, 0.14
+    return J
+
+
+def synth_standing(offsets, tilt_deg=0.0):
+    """重心を与えた軌跡で動かす直立スケルトン。"""
+    F = len(offsets)
+    J = np.zeros((F, 24, 3))
+    for j, h in {0: .95, 1: .90, 2: .90, 3: 1.05, 4: .50, 5: .50, 6: 1.15,
+                 7: .08, 8: .08, 9: 1.25, 10: .02, 11: .02, 12: 1.45,
+                 13: 1.42, 14: 1.42, 15: 1.65, 18: 1.15, 19: 1.15,
+                 20: .92, 21: .92, 22: .86, 23: .86}.items():
+        J[:, j, 1] = h
+    J[:, [1, 4, 7, 10, 13, 18, 20, 22], 0] = -0.18
+    J[:, [2, 5, 8, 11, 14, 19, 21, 23], 0] = 0.18
+    a, half = np.radians(tilt_deg), 0.18
+    J[:, 16, 0], J[:, 16, 1] = -half * np.cos(a), 1.40 + half * np.sin(a)
+    J[:, 17, 0], J[:, 17, 1] = half * np.cos(a), 1.40 - half * np.sin(a)
+    # 揺れは**足元に対する**重心の動きなので、足首・つま先は動かさない。
+    # 全身をずらすと「カメラ空間の並進ゆらぎ」と同じで、揺れとは数えない。
+    moved = np.ones(24, bool); moved[[7, 8, 10, 11]] = False
+    J[:, moved] += offsets[:, None, :]
+    return J
+
+
+def synth_pitch(n=80, fps=24.0, mound_drop=0.20):
+    """合成の投球。**踏み出し足が軸足より低く着く**（マウンドの傾斜）。
+
+    高さで接地を判定していたときは、これで接地が取れなかった。
+    """
+    J = np.zeros((n, 24, 3))
+    for j, h in {0: .95, 1: .90, 2: .90, 3: 1.05, 6: 1.15, 9: 1.25, 12: 1.45,
+                 13: 1.42, 14: 1.42, 15: 1.65, 16: 1.40, 17: 1.40,
+                 18: 1.15, 19: 1.15, 20: .92, 21: .92, 22: .86, 23: .86}.items():
+        J[:, j, 1] = h
+    J[:, [1, 13, 16, 18, 20, 22], 0] = -0.18
+    J[:, [2, 14, 17, 19, 21, 23], 0] = 0.18
+
+    lift, contact, release = 12, int(n * 0.70), int(n * 0.70) + 3
+    t = np.arange(n)
+    # 軸足(右)はプレート上で固定
+    J[:, 5, 1], J[:, 8, 1], J[:, 11, 1] = .50, .08, .02
+    J[:, [5, 8, 11], 0] = 0.18
+    # 踏み出し足(左)は上がって前へ出て、接地したら止まる。着地点は軸足より低い
+    fwd = np.clip((t - lift) / (contact - lift), 0, 1) ** 1.4 * 1.35
+    up = np.where(t < lift, 0.0,
+                  np.clip(np.sin(np.pi * np.clip((t - lift) / (contact - lift), 0, 1)), 0, 1) * 0.55)
+    drop = np.clip((t - lift) / (contact - lift), 0, 1) * mound_drop
+    for j, base in ((4, .50), (7, .08), (10, .02)):
+        J[:, j, 1] = base + up - drop
+        J[:, j, 0] = -0.18
+        J[:, j, 2] = fwd
+    J[:, 0, 2] = fwd * 0.45                       # 骨盤も前へ
+    # 投球腕(右手首)はリリースで最速
+    swing = np.exp(-((t - release) / 2.2) ** 2)
+    J[:, 21, 2] = swing * 1.1
+    J[:, 21, 1] = .92 + swing * 0.55
+    return J, lift, contact, release, fps
+
+
+def synth_batting(n=72, fps=24.0, stride_m=0.30):
+    """合成の打撃。右打ち＝左足が踏み出し足。接地の数フレーム後に手が最速。"""
+    J = np.zeros((n, 24, 3))
+    for j, h in {0: .95, 1: .90, 2: .90, 3: 1.05, 6: 1.15, 9: 1.25, 12: 1.45,
+                 13: 1.42, 14: 1.42, 15: 1.65, 16: 1.40, 17: 1.40, 18: 1.15,
+                 19: 1.15, 20: 1.05, 21: 1.05, 22: 1.00, 23: 1.00,
+                 5: .50, 8: .08, 11: .02}.items():
+        J[:, j, 1] = h
+    J[:, [1, 13, 16, 18, 20, 22, 4, 7, 10], 0] = -0.18
+    J[:, [2, 14, 17, 19, 21, 23, 5, 8, 11], 0] = 0.18
+    t = np.arange(n)
+    lift, plant = 20, 40
+    contact = plant + 5
+    u = np.clip((t - lift) / (plant - lift), 0, 1)
+    fwd = u ** 1.3 * stride_m
+    up = np.sin(np.pi * u) * 0.12
+    for j, base in ((4, .50), (7, .08), (10, .02)):
+        J[:, j, 1] = base + up
+        J[:, j, 2] = fwd
+    # 手は接地まで後ろに構え、contact で最速で前へ
+    sw = np.exp(-((t - contact) / 1.5) ** 2)
+    prog = np.cumsum(sw) / np.cumsum(sw)[-1]
+    for w in (20, 21, 22, 23):
+        J[:, w, 2] = -0.35 + prog * 1.2
+    return J, lift, plant, contact, fps

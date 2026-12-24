@@ -25,6 +25,9 @@ PARENTS = (-1, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 12, 13, 14, 16, 17, 18,
 
 #: 接地の判定に使う「足まわり」。足首とつま先の4点。
 FOOT_IDS = [L_ANKLE, R_ANKLE, L_FOOT, R_FOOT]
+#: 左右の脚 (股, 膝, 足首, つま先) と、左右の足 (足首, つま先)
+LEGS = ((L_HIP, L_KNEE, L_ANKLE, L_FOOT), (R_HIP, R_KNEE, R_ANKLE, R_FOOT))
+FEET = tuple(leg[2:] for leg in LEGS)
 
 #: 左右のある関節。`Kinematics.idx("elbow")` で利き側を引くための表。
 SIDED: dict[str, tuple[int, int]] = {

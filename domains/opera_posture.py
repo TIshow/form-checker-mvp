@@ -26,7 +26,7 @@ MHR（127関節）なら頭と顎に届く可能性があるが、喉頭はど�
 姿勢と響きの関係を言うには音声側の量が要る（SPL・スペクトル傾斜・
 シンガーズフォルマント・ビブラート・F0の安定性）。**同じ動画の音声トラックに
 入っている**ので追加機材は要らない。issue 010 がテニスで詰まっているのと違い、
-ここは最初から結果が測れる。`core/audio.py` は未実装。
+ここは最初から結果が測れる（`core/audio.py`）。
 
 被験者内の反復測定（同じ人が同じフレーズを姿勢を変えて歌う）にできるため、
 テニスで42本やっても差が出なかった被験者間のばらつきを回避できる。
@@ -37,7 +37,7 @@ from __future__ import annotations
 import numpy as np
 
 from core import Kinematics
-from core.skeleton import HEAD, L_SHOULDER, NECK, PELVIS, R_SHOULDER
+from core.skeleton import HEAD, L_ANKLE, L_SHOULDER, NECK, PELVIS, R_ANKLE, R_SHOULDER
 from domains.base import NotImplementedDomain
 
 
@@ -65,8 +65,7 @@ class OperaPosture(NotImplementedDomain):
     evidence_needed = (
         "SMPL 24関節で足りるかの実機検証。頸椎の詳細・胸郭・顎が無い",
         "MHR(127関節)にすると何が見えるようになるか（喉頭は依然として測れない）",
-        "音声側の測定（core/audio.py 未実装）。SPL・スペクトル傾斜・"
-        "シンガーズフォルマント・F0安定性",
+        "音声の指標（core/audio.py）と姿勢の指標が、同じ歌手の中で対応するか",
         "同一歌手・同一フレーズで姿勢を変えた被験者内比較のプロトコル",
         "歌手本人の体感と、どの指標が対応するか",
     )
@@ -133,7 +132,6 @@ class OperaPosture(NotImplementedDomain):
         # そのまま「揺れ」になる。実測: 同じ歌唱で GVHMR 0.8cm に対し SAM 3D Body
         # 4.2cm、平滑化しても 3.9cm——ジッタではなく低周波のドリフト。
         # 支持基底（足）に対する重心の動きが、そもそも姿勢の揺れとして正しい量。
-        from core.skeleton import L_ANKLE, R_ANKLE
         base = (J[:, L_ANKLE] + J[:, R_ANKLE]) / 2
         com = kin.com[lo:hi] - base
         com[:, up_ax] = 0.0

@@ -28,19 +28,17 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from itertools import combinations
 from pathlib import Path
 
 import numpy as np
 
 import domains
+from analysis.stats import holm, permutation_p, smallest_p
 from core import detect_up_axis
 from core.skeleton import FOOT_IDS, PELVIS
 from domains.base import short
 
 ALPHA = 0.05
-#: これより組み合わせが多ければ、全列挙をやめて乱数で近似する
-MAX_EXACT = 20000
 #: 測れなかった本がこの割合を超えた指標は比べない。手が体に隠れた打球だけが抜けるなど、
 #: 残ったものの平均は偏っている
 MAX_MISSING = 0.2
@@ -56,30 +54,6 @@ IN_CAMERA = ("gs", "s3")
 def kind_of_file(joints: str | Path) -> str:
     """関節列のファイル名の頭。例: gs_joints.npy なら gs。"""
     return Path(joints).name.split("_")[0]
-
-
-def permutation_p(a, b, seed: int = 0) -> float:
-    """平均の差の両側並べ替え検定。"""
-    a, b = np.asarray(a, float), np.asarray(b, float)
-    x = np.concatenate([a, b])
-    n, k = len(x), len(a)
-    obs = abs(a.mean() - b.mean())
-    total = x.sum()
-
-    def diff(sum_a):
-        return np.abs(sum_a / k - (total - sum_a) / (n - k))
-
-    if math.comb(n, k) <= MAX_EXACT:
-        sums = np.array([x[list(c)].sum() for c in combinations(range(n), k)])
-        return float((diff(sums) >= obs - 1e-12).mean())
-    rng = np.random.default_rng(seed)
-    sums = np.array([x[rng.permutation(n)[:k]].sum() for _ in range(MAX_EXACT)])
-    return float(((diff(sums) >= obs - 1e-12).sum() + 1) / (MAX_EXACT + 1))
-
-
-def smallest_p(na: int, nb: int) -> float:
-    """この本数で出うる最小の p。これが基準を超えていたら、何が起きても判定できない。"""
-    return (2 if na == nb else 1) / math.comb(na + nb, na)
 
 
 def unreliable(domain: str, view: str | None, method: str | None) -> set[str]:
@@ -142,11 +116,9 @@ def compare(before: dict, after: dict) -> dict:
         r["p"] = permutation_p(a, b) if seen and len(a) >= 2 and len(b) >= 2 else None
         r["verdict"] = None if seen else NO_DATA
 
-    others = sorted((r for r in rows if not r["focus"] and r["p"] is not None), key=lambda r: r["p"])
-    prev = 0.0
-    for rank, r in enumerate(others):
-        prev = max(prev, min(1.0, (len(others) - rank) * r["p"]))
-        r["p_adjusted"] = prev
+    others = [r for r in rows if not r["focus"] and r["p"] is not None]
+    for r, p in zip(others, holm([r["p"] for r in others])):
+        r["p_adjusted"] = p
     for r in rows:
         if r["focus"]:
             r["p_adjusted"] = r["p"]
@@ -209,14 +181,14 @@ def representative(session: dict, keys: list[str]) -> int:
 
     測れなかった項目があるスイングは、姿勢の絵も崩れているので、ほかに無いときだけ選ぶ。
     """
-    def table(keys):
+    def numbers(keys):
         return np.array([[s["metrics"].get(k) if isinstance(s["metrics"].get(k), (int, float)) else np.nan
                           for k in keys] for s in session["swings"]], float)
 
-    T = table(keys)
+    T = numbers(keys)
     spread = np.nanstd(T, axis=0)
     z = np.nansum(np.abs(T - np.nanmedian(T, axis=0)) / np.where(spread > 0, spread, np.inf), axis=1)
-    lost = np.isnan(table(domains.get(session["domain"]).headline)).sum(axis=1)
+    lost = np.isnan(numbers(domains.get(session["domain"]).headline)).sum(axis=1)
     return int(np.lexsort((z, lost))[0])
 
 

@@ -19,8 +19,8 @@ from .geometry import (
     angle_from_axis, angular_speed, horizontal_angle, joint_angle, smooth,
 )
 from .skeleton import (
-    FOOT_IDS, HEAD, L_ANKLE, L_HIP, L_KNEE, L_SHOULDER, NECK, PELVIS,
-    R_ANKLE, R_HIP, R_KNEE, R_SHOULDER, SEGMENTS, SIDED,
+    FOOT_IDS, HEAD, L_ANKLE, L_HIP, L_KNEE, L_SHOULDER, L_WRIST, NECK, PELVIS,
+    R_ANKLE, R_HIP, R_KNEE, R_SHOULDER, R_WRIST, SEGMENTS, SIDED,
 )
 
 # --------------------------------------------------------------------------
@@ -104,10 +104,6 @@ class Kinematics:
         なった事故の再発防止。
         """
         return float(np.median(self.height(self.J[:, FOOT_IDS]).min(axis=1)))
-
-    def height_above_ground(self, p: np.ndarray) -> np.ndarray:
-        """床からの高さ [m]。"""
-        return self.height(p) - self.ground()
 
     # -- 角度 --------------------------------------------------------------
     def knee_angles(self) -> np.ndarray:
@@ -217,5 +213,4 @@ def dominant_side_by_peak_height(joints: np.ndarray) -> str:
     """
     up_ax, up_sign = detect_up_axis(joints)
     h = joints[..., up_ax] * up_sign
-    from .skeleton import L_WRIST, R_WRIST
     return "R" if h[:, R_WRIST].max() >= h[:, L_WRIST].max() else "L"

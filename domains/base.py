@@ -56,7 +56,6 @@ DEFAULT_CHAIN_MIN_FPS = 60.0
 
 P_PRINCIPLE = 100   # 力学的原理の違反
 P_TIMING = 90       # タイミング
-P_REFERENCE = 50    # 文献レンジからの逸脱
 
 
 def short(label: str) -> str:

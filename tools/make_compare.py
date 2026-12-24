@@ -2,9 +2,8 @@
 """比較ビューア用のデータを作る（issue #7）。
 
     python tools/make_compare.py \
-        --mine output --mine-fps 60 \
-        --ref  output_zverev2 --ref-fps 240 \
-        --out  web/data
+        --mine output/serve --mine-fps 60 \
+        --ref  output/zverev2 --ref-fps 240
 
 各クリップについて、指標・フェーズ・関節列・回転を1つのJSONにまとめる。
 関節「位置」ではなく「回転」も出すのが要点で、これを同じアバターに流し込めば
@@ -14,58 +13,19 @@
 from __future__ import annotations
 
 import argparse
-import json
-import math
+import sys
 from pathlib import Path
 
 import numpy as np
 
-import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import analysis  # noqa: E402
 from core import detect_up_axis  # noqa: E402
 from core.skeleton import FOOT_IDS  # noqa: E402
-
-
-# 復元手法ごとの接頭辞。gv_=GVHMR、s3_=SAM 3D Body。
-# どの出力ディレクトリでも同じように読めるようにしておく。
-# どちらも SMPL の24関節に揃えてあるので、ここから下流は手法を意識しなくてよい。
-PREFIXES = ("gv_", "s3_")
-
-
-def sanitize(obj) -> tuple[object, list[str]]:
-    """NaN / Inf を null に置き換え、(整えた値, 見つけた場所) を返す。
-
-    Python の json.dumps は既定で `NaN` と書くが、これは JSON の仕様に無く、
-    ブラウザの JSON.parse が `Unexpected token 'N'` で落ちる。
-    数値が出せなかったこと自体は情報なので、黙って消さずに null にして、
-    どのキーだったかを報告する。
-    """
-    found: list[str] = []
-
-    def walk(o, path: str):
-        if isinstance(o, dict):
-            return {k: walk(v, f"{path}.{k}" if path else k) for k, v in o.items()}
-        if isinstance(o, list):
-            return [walk(v, f"{path}[{i}]") for i, v in enumerate(o)]
-        if isinstance(o, float) and (math.isnan(o) or math.isinf(o)):
-            found.append(path or "(root)")
-            return None
-        return o
-
-    return walk(obj, ""), found
-
-
-def _pick(d: Path, suffix: str, required: bool = True) -> Path | None:
-    for p in PREFIXES:
-        f = d / f"{p}{suffix}"
-        if f.exists():
-            return f
-    if required:
-        names = " / ".join(f"{p}{suffix}" for p in PREFIXES)
-        raise FileNotFoundError(f"{d} に {names} のいずれも見つかりません")
-    return None
+from pipeline import camera  # noqa: E402
+from pipeline.files import PAGES, write_json  # noqa: E402
+from pipeline.reconstruction import find_result  # noqa: E402
 
 
 def quality(joints: np.ndarray, phases: dict) -> dict:
@@ -94,7 +54,10 @@ def bundle(joints_dir: str, fps: float, label: str,
            video: str | None = None,
            trim: tuple[float | None, float | None] = (None, None)) -> dict:
     d = Path(joints_dir)
-    joints = np.load(_pick(d, "joints.npy"))
+    path = find_result(d, "joints.npy")
+    if path is None:
+        raise SystemExit(f"{d} に、復元した関節列（gv_joints.npy か s3_joints.npy）がありません")
+    joints = np.load(path)
     res = analysis.analyze_json(joints, fps)
     res["label"] = label
     res["fps"] = fps
@@ -105,22 +68,21 @@ def bundle(joints_dir: str, fps: float, label: str,
     # 関節列だけからは判別できない（接地足の滑りはサーブ本来の動きと区別がつかない）。
     if video:
         try:
-            from camera_motion import analyze as cam_analyze, summarize
-            cam = cam_analyze(video, *trim)
+            cam = camera.analyze(video, *trim)
             res["quality"]["camera"] = {
                 "motion_per_sec": round(cam["motion_per_sec"], 5),
                 "is_static": cam["is_static"],
             }
-            res["quality"]["issues"] += summarize(cam)
+            res["quality"]["issues"] += camera.summarize(cam)
         except SystemExit as e:      # imageio 未導入など。解析自体は続ける
             print(f"⚠️ カメラ運動を調べられませんでした: {e}")
 
-    pose_path = _pick(d, "pose.npz", required=False)
-    if pose_path is not None and pose_path.exists():
+    pose_path = find_result(d, "pose.npz")
+    if pose_path:
         p = np.load(pose_path)
         res["pose"] = {k: p[k].round(5).tolist() for k in p.files}
     else:
-        print(f"⚠️ {pose_path} が無いのでアバター表示はできません")
+        print(f"⚠️ {d} に回転（gv_pose.npz）が無いので、アバターは表示できません")
     return res
 
 
@@ -136,11 +98,8 @@ def main() -> None:
     ap.add_argument("--ref-video", help="元動画（カメラ運動の点検に使う）")
     ap.add_argument("--ref-trim", nargs=2, type=float, metavar=("開始", "終了"),
                     help="お手本を復元したときのトリム区間（秒）")
-    ap.add_argument("--out", default="web/data")
+    ap.add_argument("--out", type=Path, default=PAGES, help="出力先のフォルダ（既定 web/data）")
     args = ap.parse_args()
-
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
 
     ref_trim = tuple(args.ref_trim) if args.ref_trim else (None, None)
     for key, src, fps, label, video, trim in [
@@ -150,11 +109,8 @@ def main() -> None:
          args.ref_video, ref_trim),
     ]:
         b = bundle(src, fps, label, video, trim)
-        path = out / f"{key}.json"
-        clean, nans = sanitize(b)
-        # allow_nan=False にして、取りこぼしがあればここで気付けるようにする
-        path.write_text(json.dumps(clean, ensure_ascii=False, allow_nan=False),
-                        encoding="utf-8")
+        path = args.out / f"{key}.json"
+        nans = write_json(path, b)
         ph = b["metrics"]["phases"]
         size = path.stat().st_size / 1e6
         print(f"✅ {path}  ({size:.1f} MB)  {label}: "

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """空中の重心の落ち方から、動画の実フレームレートを推定する。
 
-    python tools/estimate_fps.py output/gv_joints.npy
+    python tools/estimate_fps.py output/zverev2/gv_joints.npy
 
 ## なぜ必要か
 

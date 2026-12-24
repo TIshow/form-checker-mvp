@@ -11,9 +11,9 @@ import analysis
 from analysis import progress as P
 from core import skeleton as S
 from domains.tennis_stroke import stroke_of
+from pipeline import people, reconstruction, records, report
+from pipeline import strokes as F
 from tests.synth import CAMERAS, synth_stroke
-from tools import find_strokes as F
-from tools import lesson
 
 KINDS, HANDS = ("forehand", "backhand"), ("right", "left")
 
@@ -178,7 +178,7 @@ def test_only_the_players_own_hits_are_taken():
     ("別の人か場面", lambda xy: xy.__setitem__((slice(88, None), slice(None), 0), xy[88:, :, 0] + 500)),
     ("見えなくなる", lambda xy: xy.__setitem__(slice(75, 84), np.nan)),
     ("画面の端", lambda xy: xy.__setitem__((..., 0), xy[..., 0] - 900)),
-    ("足が見えていない", lambda xy: xy.__setitem__((slice(None), F.ANKLES), np.nan)),
+    ("足が見えていない", lambda xy: xy.__setitem__((slice(None), people.ANKLES), np.nan)),
 ])
 def test_strokes_that_cannot_be_rebuilt_are_set_aside(why, spoil):
     t, xy = _rally()
@@ -193,7 +193,7 @@ def test_a_passer_by_does_not_take_over():
     person = lambda q: np.concatenate([q, np.ones((15, 1))], axis=1).tolist()
     frames = [{"t": a, "people": [person(q)] + ([person(q * 2 - [0, 800])] if 40 < i < 60 else [])}
               for i, (a, q) in enumerate(zip(t, xy))]
-    assert np.allclose(F.follow(frames), xy)
+    assert np.allclose(people.follow(frames), xy)
 
 
 def test_the_box_goes_around_the_largest_person(monkeypatch, tmp_path):
@@ -203,11 +203,11 @@ def test_the_box_goes_around_the_largest_person(monkeypatch, tmp_path):
     frames = [{"t": i / 30, "people": [small.tolist()] if i == 5 else [small.tolist(), (big + [2 * i, 0, 0]).tolist()]}
               for i in range(20)]
     for i in (10, 11):                                                  # 足首だけ見えないコマ。枠が膝までに縮まない
-        for ankle in F.ANKLES:
+        for ankle in people.ANKLES:
             frames[i]["people"][1][ankle][2] = 0.0
-    monkeypatch.setattr(F, "read_poses", lambda v: {"width": 1000, "height": 540, "frames": frames})
-    monkeypatch.setattr(F, "video_info", lambda v: {"frames": 40, "fps": 60.0})
-    box = F.person_boxes(tmp_path / "x.mp4")
+    monkeypatch.setattr(people, "read_poses", lambda v: {"width": 1000, "height": 540, "frames": frames})
+    monkeypatch.setattr(people, "video_info", lambda v: {"frames": 40, "fps": 60.0})
+    box = people.person_boxes(tmp_path / "x.mp4")
     assert box.shape == (40, 4)
     left = 300 + np.arange(40.0)                                        # 1コマに1px、右へ動く
     assert np.all(box[2:-4, 0] < left[2:-4] - 20) and np.all(box[2:-4, 2] > left[2:-4] + 120 + 20)
@@ -246,10 +246,11 @@ def rally(monkeypatch, tmp_path):
             return out
         yield send
 
-    monkeypatch.setattr(lesson, "cloud", fake)
-    monkeypatch.setattr(lesson, "person_boxes", lambda v: np.zeros((1, 4)))
-    monkeypatch.setattr(lesson, "video_info", lambda p: {"seconds": 1.9, "fps": 30.0, "width": 1920, "height": 1080})
-    run = lambda drop=(), **kw: {ses["domain"][7:]: ses for ses in lesson.add_clips(
+    monkeypatch.setattr(reconstruction, "cloud", fake)
+    monkeypatch.setattr(reconstruction, "person_boxes", lambda v: np.zeros((1, 4)))
+    for module in (reconstruction, records):
+        monkeypatch.setattr(module, "video_info", lambda p: {"seconds": 1.9, "fps": 30.0, "width": 1920, "height": 1080})
+    run = lambda drop=(), **kw: {ses["domain"][7:]: ses for ses in records.add_clips(
         "s01", "2026-12-24", folder, "sam3d", set(drop), store=tmp_path / "store", **kw)}
     return SimpleNamespace(cut=cut, run=run, sent=sent, store=tmp_path / "store")
 
@@ -263,7 +264,7 @@ def test_clips_are_sorted_by_the_3d_motion_not_the_2d_guess(rally):
     assert sorted(rally.sent) == [1, 2, 3]                              # 頭上と、外した番号は送らない
     assert {k: len(v["swings"]) for k, v in got.items()} == {"forehand": 2, "backhand": 1}
     assert got["forehand"]["swings"][0]["known"] == {"contact": 1.21} and got["forehand"]["lens_mm"] == 24
-    reports = lesson.build_reports("s01", store=rally.store)
+    reports = report.build_reports("s01", store=rally.store)
     assert [(r["domain_label"], r["after"]["n"]) for r in reports] == [("テニス フォアハンド", 2), ("テニス バックハンド", 1)]
 
 
@@ -280,7 +281,7 @@ def test_a_wrong_number_can_be_taken_out_later(rally):
     with pytest.raises(SystemExit, match="--redo"):                     # 黙って二重に数えない
         rally.run(drop=[2])
     assert len(rally.run(drop=[2, 3], redo=True)["forehand"]["swings"]) == 1
-    assert [r[1] for r in lesson.recorded("s01", rally.store)] == ["tennis_forehand"]      # 外したバックは残らない
+    assert [r[1] for r in records.recorded("s01", rally.store)] == ["tennis_forehand"]      # 外したバックは残らない
     assert len(rally.sent) == 3                                         # 復元はやり直さない
 
 
@@ -288,9 +289,9 @@ def test_a_long_rally_is_sampled_evenly():
     """上限を超えたら、始めの数本ではなく、始めから終わりまで均等に選ぶ。"""
     many = [{"no": n, "kind": "forehand", "clip": f"{n:02d}_forehand.mp4"} for n in range(1, 21)]
     many.append({"no": 21, "kind": "forehand", "clip": None})           # 切り出せなかったもの
-    assert [c["no"] for c in lesson.pick(many, set(), 5)] == [1, 6, 11, 15, 20]
+    assert [c["no"] for c in records.pick(many, set(), 5)] == [1, 6, 11, 15, 20]
     with pytest.raises(SystemExit, match="99"):
-        lesson.pick(many, {99}, 5)
+        records.pick(many, {99}, 5)
 
 
 # -- 3Dで回して見る画面（tools/make_clip.py） -----------------------------------
@@ -345,7 +346,8 @@ def test_the_3d_page_reads_the_combined_joints_as_seen_from_the_camera(stood_sti
 
 def test_a_foot_still_in_the_video_is_still_in_3d():
     """奥行きが1コマごとに揺れても、止まっている足は止まり、骨の長さは変わらないこと。"""
-    from core.anchor import LEGS, pin_feet_by_video
+    from core.feet import pin_feet_by_video
+    from core.skeleton import LEGS
     J, _ = synth_stroke("backhand", camera="behind")
     J = np.repeat(J[:1], 60, 0) + [0, 0, 6 - J[0, S.PELVIS, 2]]
     J[30:, [S.R_ANKLE, S.R_FOOT]] += [0.3, 0, 0]                    # 途中で右足だけ踏み替える
@@ -364,7 +366,7 @@ def test_a_foot_still_in_the_video_is_still_in_3d():
 
 
 def test_without_a_still_foot_nothing_is_pinned():
-    from core.anchor import pin_feet_by_video
+    from core.feet import pin_feet_by_video
     J, _ = synth_stroke("backhand", camera="behind")
     running = np.repeat(J[:1], 60, 0) + [0, 0, 6] + np.arange(60)[:, None, None] * [0.1, 0, 0]
     assert pin_feet_by_video(running, 30.0) is None

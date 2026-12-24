@@ -9,10 +9,10 @@ import pytest
 
 from core import skeleton as S
 from core import surface
-from core.anchor import pin_feet_by_video, still_feet
+from core.feet import pin_feet_by_video, still_feet
 from core.geometry import focal_px
+from pipeline import side_by_side as C
 from tests.synth import synth_stroke
-from tools import compare_lesson as C
 from tools import unslow
 
 FPS = 60.0
@@ -238,7 +238,7 @@ def test_a_reference_filmed_from_the_other_side_is_refused():
 def test_the_video_window_moves_only_as_far_as_it_must(run):
     """腰を真ん中に置く。走り込んで枠から出るときだけ、決めた幅の中でずらす。"""
     clip, ph = _clip(run=run)
-    (x, y, w, h), _, scale = C.windows(clip, ph, C.VIDEO_HALF)
+    (x, y, w, h), _, scale = C.windows(clip, ph)
     seen = C.on_video(clip)
     off = (seen[ph["contact"], S.PELVIS, 0] - (x + w / 2)) / scale
     assert w / scale == pytest.approx(2 * C.VIDEO_HALF, abs=0.02) and h / scale == pytest.approx(C.BELOW + C.ABOVE, abs=0.02)
@@ -250,11 +250,20 @@ def test_the_video_window_moves_only_as_far_as_it_must(run):
         assert off == pytest.approx(C.SHIFT, abs=0.02)
 
 
+def test_a_wide_reference_gets_the_same_window_and_a_narrow_one_is_left_as_it_is():
+    """横長のお手本を元の幅のまま出すと、その画面だけが大きくなり、生徒の画面が小さくなる。"""
+    clip, ph = _clip()
+    assert C.windows(clip, ph, whole=True) == C.windows(clip, ph)
+    narrow = {**clip, "size": (608, 1080)}                               # 同じ映像の、真ん中だけ
+    (x, _, w, _), _, scale = C.windows(narrow, ph, whole=True)
+    assert (x, w) == (0, 608) and w / scale < 2 * C.VIDEO_HALF
+
+
 def test_the_body_lands_on_the_picture_with_the_lens_it_was_made_with():
     """24mm で復元したものを既定のレンズで戻すと、映像の枠が人から外れる。"""
     clip, ph = _clip()
     near = {**clip, "focal": focal_px(1920, 1080, 24)}
-    (_, _, w, _), _, scale = C.windows(near, ph, C.VIDEO_HALF)
+    (_, _, w, _), _, scale = C.windows(near, ph)
     assert w / scale == pytest.approx(2 * C.VIDEO_HALF, abs=0.02)
     a, b = (np.ptp(C.on_video(c)[ph["contact"], :, 1]) for c in (near, clip))
     assert a / b == pytest.approx(24 / np.hypot(36, 24))
@@ -264,7 +273,7 @@ def test_a_player_who_never_stops_can_still_be_shown():
     """着いた足が無くても、床の高さを決めて作れること。"""
     clip, ph = _clip(run=3.0, stop=False)
     assert not clip["held"]["runs"]
-    (_, y, _, h), _, scale = C.windows(clip, ph, C.VIDEO_HALF)
+    (_, y, _, h), _, scale = C.windows(clip, ph)
     lowest = C.on_video(clip)[ph["contact"], [S.L_FOOT, S.R_FOOT], 1].max()
     assert (y + h - lowest) / scale == pytest.approx(C.BELOW, abs=0.06)
     _, V = surface.place(clip["held"], 0.0, 0.0, 6.0)

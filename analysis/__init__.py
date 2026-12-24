@@ -26,7 +26,7 @@ from core.anchor import anchor_feet
 from core.filter import level_from_upright, temporal_smooth, window_for
 
 __all__ = [
-    "analyze", "analyze_json", "analyze_from_files",
+    "analyze", "analyze_json",
     "format_report", "kinematics_for", "domains",
 ]
 
@@ -34,7 +34,6 @@ __all__ = [
 def kinematics_for(joints: np.ndarray, fps: float, domain: str | None = None,
                    smooth_to_fps: float | None = None,
                    level_window: tuple[float, float] | None = None,
-                   anchor: bool = False,
                    known: dict[str, float] | None = None):
     """ドメインに利き側を決めさせて `Kinematics` を組み立てる。
 
@@ -47,8 +46,6 @@ def kinematics_for(joints: np.ndarray, fps: float, domain: str | None = None,
                    通常速度の映像では窓が1になり何も変わらない。
     level_window   (開始秒, 終了秒)。この区間で直立している前提で、頭−足首を
                    鉛直として関節列を回す（カメラの傾きの較正）。
-    anchor         計測には使わない（後方互換のため受け取るだけ）。足の固定は
-                   `analyze_json` が**表示用の関節列にだけ**掛ける。
     known          映像の音などで分かっている局面 {名前: 先頭からの秒数}。
     """
     d = domains.get(domain)
@@ -63,14 +60,13 @@ def kinematics_for(joints: np.ndarray, fps: float, domain: str | None = None,
 def analyze(joints: np.ndarray, fps: float = 30.0,
             domain: str | None = None,
             smooth_to_fps: float | None = None,
-            level_window: tuple[float, float] | None = None,
-            anchor: bool = False) -> tuple[dict, list[dict]]:
+            level_window: tuple[float, float] | None = None) -> tuple[dict, list[dict]]:
     """関節データから指標とフィードバックを求める。
 
     joints  (F, 24, 3) SMPL 24関節の world座標 [m]
     他の骨格は `core.convert` で並べ替えてから渡す。
     """
-    d, kin = kinematics_for(joints, fps, domain, smooth_to_fps, level_window, anchor)
+    d, kin = kinematics_for(joints, fps, domain, smooth_to_fps, level_window)
     metrics = d.measure(kin, d.detect_phases(kin))
     return metrics, d.judge(metrics)
 
@@ -85,8 +81,10 @@ def analyze_json(joints: np.ndarray, fps: float = 30.0,
 
     3D復元の外（サーバーのCPUやブラウザ）へ渡す境界。numpy を残さず、
     そのまま json.dumps できる形にする。
+
+    anchor  足を床に留めて、滑って見えないようにする。**表示用の関節列にだけ**掛ける。
     """
-    d, kin = kinematics_for(joints, fps, domain, smooth_to_fps, level_window, anchor, known)
+    d, kin = kinematics_for(joints, fps, domain, smooth_to_fps, level_window, known)
     metrics = d.measure(kin, d.detect_phases(kin))
     # 表示用は足をピン留めして滑りを 0 にする。計測用（metrics と
     # measurement_joints）は生のまま。ピン留めは膝角を最大 12° 変えるので、
@@ -107,12 +105,6 @@ def analyze_json(joints: np.ndarray, fps: float = 30.0,
             "level_window_s": list(level_window) if level_window is not None else None,
         },
     }
-
-
-def analyze_from_files(joints_path: str = "gv_joints.npy", fps: float = 30.0,
-                       domain: str | None = None) -> tuple[dict, list[dict]]:
-    """復元パイプラインが出力した関節 .npy から解析する。"""
-    return analyze(np.load(joints_path), fps, domain)
 
 
 def format_report(metrics: dict, feedback: list[dict], top_n: int = 2) -> str:

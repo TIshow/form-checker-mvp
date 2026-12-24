@@ -30,55 +30,20 @@
 from __future__ import annotations
 
 import argparse
-import importlib
 import json
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from analysis import coach, lesson_coach, progress  # noqa: E402
-from tools import lesson  # noqa: E402
-
-WEB = ROOT / "web" / "data"
-
-
-def load_evidence(domain: str) -> tuple[list[dict], dict]:
-    """根拠表と、出典の一覧。まだ無い競技なら空。"""
-    try:
-        mod = importlib.import_module(f"domains.{domain}_evidence")
-    except ModuleNotFoundError:
-        print(f"⚠️ {domain} の根拠表がまだ無いので、研究の裏づけは付きません")
-        return [], {}
-    return list(mod.EVIDENCE), getattr(mod, "PAPERS", {})
-
-
-def read_json(path: Path, how: str) -> dict:
-    try:
-        return json.loads(path.read_text())
-    except FileNotFoundError:
-        raise SystemExit(f"{path} がありません。{how}") from None
-
-
-def lesson_material(folder: str, name: str | None, about: str) -> tuple[lesson_coach.Material, list[Path]]:
-    """(材料, 書き込む場所)。name は、お手本と並べたデータの名前（web/data/compare/<name>）。"""
-    pair = read_json(WEB / "compare" / name / "set.json", "先に tools/compare_lesson.py で作ってください") if name else None
-    folder = pair["lesson"] if pair else folder.strip("/")
-    where = lesson.STORE / folder
-    ses = read_json(where / "session.json", "先に tools/lesson.py add で記録してください")
-    rows = pair["rows"] if pair else progress.table(ses)
-    if pair and lesson_coach.stamp(rows, "mine") != lesson_coach.stamp(progress.table(ses), "mine"):
-        raise SystemExit("記録の数字が、並べたデータより新しくなっています。tools/compare_lesson.py で作り直してください")
-    past = lesson.previous(ses["student"], ses["date"], ses["domain"], ses["view"])
-    evidence, papers = load_evidence(ses["domain"])
-    m = lesson_coach.Material(ses, rows, evidence, papers, pair and pair["ref"]["label"],
-                              progress.compare(past, ses) if past else None, about)
-    return m, [where, *([WEB / "compare" / name] if name else [])]
+import domains  # noqa: E402
+from analysis import coach, lesson_coach  # noqa: E402
+from pipeline.files import PAGES  # noqa: E402
+from pipeline.report import lesson_material, read_json  # noqa: E402
 
 
 def clip_input(name: str) -> coach.CoachInput:
-    clip = read_json(WEB / name / "clip.json", "先に tools/make_clip.py で作ってください")
+    clip = read_json(PAGES / name / "clip.json", "先に tools/make_clip.py で作ってください")
     note = (f"復元: {clip.get('source', '?')}, {clip['metrics'].get('n_frames')}フレーム @{clip['fps']}fps, "
             f"座標 {clip.get('coords', '?')}. " + (clip.get("note") or ""))
     metrics, extra = dict(clip["metrics"]), {}
@@ -88,7 +53,7 @@ def clip_input(name: str) -> coach.CoachInput:
             metrics[f"audio_{h['key']}"] = h["value"]
             extra[f"audio_{h['key']}"] = (h["label"], h["unit"], h["digits"], h["note"])
         note += f" 音声: {clip['audio']['note']}"
-    return coach.CoachInput(name, clip["domain"], metrics, load_evidence(clip["domain"])[0], note, extra)
+    return coach.CoachInput(name, clip["domain"], metrics, domains.evidence(clip["domain"])[0], note, extra)
 
 
 def main() -> None:
@@ -103,6 +68,10 @@ def main() -> None:
     ap.add_argument("--answer", type=Path, help="別のところで書いた答え。検査してから載せる")
     args = ap.parse_args()
 
+    def warn(domain: str, evidence: list) -> None:
+        if not evidence:
+            print(f"⚠️ {domain} の根拠表がまだ無いので、研究の裏づけは付きません")
+
     def show(system: str, prompt: str) -> None:
         print(system, "-" * 60, prompt, sep="\n")
 
@@ -111,12 +80,14 @@ def main() -> None:
             if args.answer or args.about:
                 ap.error("--answer と --about は、レッスン（--compare か --lesson）で使います")
             inp = clip_input(args.clip)
+            warn(inp.domain, inp.evidence)
             if args.dry_run:
                 return show(coach.SYSTEM, coach.build_prompt(inp))
-            out, places = coach.run(inp, model=args.model or coach.DEFAULT_MODEL), [WEB / args.clip]
+            out, places = coach.run(inp, model=args.model or coach.DEFAULT_MODEL), [PAGES / args.clip]
             done = f"改善点 {len(out['improvements'])} / 観察 {len(out['observations'])} / 降格 {out['demoted']}"
         else:
             m, places = lesson_material(args.lesson, args.compare, args.about)
+            warn(m.session["domain"], m.evidence)
             if args.dry_run:
                 show(lesson_coach.SYSTEM, lesson_coach.prompt(m))
                 print("-" * 60, json.dumps(lesson_coach.schema(m), ensure_ascii=False, indent=1), sep="\n")

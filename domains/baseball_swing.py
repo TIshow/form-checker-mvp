@@ -31,12 +31,10 @@ from core.skeleton import (
     R_KNEE, R_WRIST,
 )
 from domains.base import NotImplementedDomain
+from domains.baseball_pitch import foot_plant
 
 #: 連鎖の順序を論じるのに必要と見積もったフレームレート。**未検証**。
 SWING_CHAIN_MIN_FPS = 120.0
-
-#: 接地とみなす移動量の、最大移動量に対する比（投球と同じ考え方）。
-FOOT_PLANT_STEP_RATIO = 0.25
 
 
 class BaseballSwing(NotImplementedDomain):
@@ -94,10 +92,9 @@ class BaseballSwing(NotImplementedDomain):
         接地は投球と同じく「踏み出す向きの前進が最大になった後、最初に止まる点」。
         """
         F = kin.F
-        lead = [L_ANKLE] if kin.side == "L" else [R_ANKLE]
-        rear_id = R_ANKLE if kin.side == "L" else L_ANKLE
+        lead, rear = (L_ANKLE, R_ANKLE) if kin.side == "L" else (R_ANKLE, L_ANKLE)
         # 踏み出し足の高さは**後ろ足に対して**（並進のゆらぎを含めない）
-        lead_h = kin.height(kin.J[:, lead[0]] - kin.J[:, rear_id])
+        lead_h = kin.height(kin.J[:, lead] - kin.J[:, rear])
 
         # 手の速さは**骨盤相対**（体全体の並進のゆらぎを含めない）。
         # 平滑化してから最速を取る。単一画像モデルは1フレームだけ手が飛ぶことが
@@ -111,26 +108,7 @@ class BaseballSwing(NotImplementedDomain):
         # 足上げ = インパクト前で踏み出し足が最も高いフレーム
         lift = int(np.argmax(lead_h[: max(contact, 1)]))
 
-        # 接地 = 足上げ〜インパクトの間で、踏み出す向きの前進が最後に止まった点
-        plant = lift
-        if contact - lift >= 2:
-            # 前進は**軸足（後ろ足）に対して**測る（並進のゆらぎを含めない）
-            hz = [a for a in (0, 1, 2) if a != kin.up_ax]
-            rear = R_ANKLE if kin.side == "L" else L_ANKLE
-            foot_h = (kin.J[:, lead[0]] - kin.J[:, rear])[:, hz]
-            travel = foot_h[contact] - foot_h[lift]
-            n = float(np.linalg.norm(travel))
-            if n > 1e-6:
-                along = foot_h @ (travel / n)
-                step = np.diff(along, prepend=along[0])
-            else:
-                step = np.concatenate(
-                    [[0.0], np.linalg.norm(np.diff(foot_h, axis=0), axis=-1)])
-            # 最大前進から前向きに探す（理由は baseball_pitch.py の同じ箇所）
-            seg = step[lift:contact + 1]
-            peak = int(np.argmax(seg))
-            below = np.flatnonzero(seg[peak:] < FOOT_PLANT_STEP_RATIO * max(seg[peak], 1e-9))
-            plant = min(lift + peak + int(below[0]), contact) if len(below) else contact
+        plant = foot_plant(kin, lead, rear, lift, contact)
 
         hands_abs = (kin.J[:, L_WRIST] + kin.J[:, R_WRIST]) / 2
         finish = contact + int(np.argmax(kin.height(hands_abs)[contact:])) if contact < F - 1 else F - 1

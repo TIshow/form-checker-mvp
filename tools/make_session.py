@@ -3,7 +3,7 @@
 
     python tools/make_session.py \
         --recon ~/.../recon --labels ~/.../clips/labels.csv \
-        --fps 60 --out web/data/session.json
+        --fps 60
 
 ## なぜ必要か
 
@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import json
 import math
 import os
 import sys
@@ -43,14 +42,11 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-# 同じ tools/ の中を素の名前で import している。スクリプトとして
-# 走らせるときは通るが、tools.make_session として import されると
-# 通らない（テストがこれで落ちた）。明示的に足しておく。
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import analysis  # noqa: E402
-
-from make_compare import PREFIXES, sanitize  # noqa: E402
+from analysis.stats import holm, mann_whitney_p  # noqa: E402
+from pipeline.files import PAGES, write_json  # noqa: E402
+from pipeline.reconstruction import find_result  # noqa: E402
 
 # 集計する指標。(表示名, 取り出し方, 単位, 小数点)
 METRICS = [
@@ -79,55 +75,6 @@ def extra(m: dict, fps: float) -> dict:
         "drive_s": round((ph["contact"] - ph["loading"]) / fps, 3),
         "racket_side": m["racket_side"],
     }
-
-
-def mann_whitney_p(a: np.ndarray, b: np.ndarray) -> float:
-    """順位和検定の両側 p（正規近似・同順位補正あり）。
-
-    scipy を入れていないので自前。n が各群10以上あれば正規近似で足りる。
-    """
-    a, b = np.asarray(a, float), np.asarray(b, float)
-    na, nb = len(a), len(b)
-    if na < 3 or nb < 3:
-        return float("nan")
-    both = np.concatenate([a, b])
-    order = both.argsort()
-    ranks = np.empty(len(both), float)
-    ranks[order] = np.arange(1, len(both) + 1)
-    # 同順位は平均順位に均す
-    _, inv, cnt = np.unique(both, return_inverse=True, return_counts=True)
-    for i, c in enumerate(cnt):
-        if c > 1:
-            ranks[inv == i] = ranks[inv == i].mean()
-    u_a = ranks[:na].sum() - na * (na + 1) / 2
-    u = min(u_a, na * nb - u_a)
-    mu = na * nb / 2
-    ties = sum(c ** 3 - c for c in cnt)
-    n = na + nb
-    var = na * nb / 12 * ((n + 1) - ties / (n * (n - 1)))
-    if var <= 0:
-        return float("nan")
-    # 連続性補正の 0.5 は、差が小さいと |u-mu| を下回って z が負になる。
-    # そのまま両側 p を出すと 1 を超える（実測 1.03）。0 で止める。
-    z = max(0.0, abs(u - mu) - 0.5) / math.sqrt(var)
-    return float(2 * (1 - 0.5 * (1 + math.erf(z / math.sqrt(2)))))
-
-
-def holm(pvals: list[float]) -> list[float]:
-    """Holm 法で多重比較を補正する。
-
-    指標を10個近く並べて差を探せば、偶然どれかに差が出る。補正しない p を
-    そのまま「差がある」と読むと、無い関係を報告することになる。
-    """
-    idx = [i for i, p in enumerate(pvals) if not math.isnan(p)]
-    order = sorted(idx, key=lambda i: pvals[i])
-    out = [float("nan")] * len(pvals)
-    prev = 0.0
-    for rank, i in enumerate(order):
-        adj = min(1.0, (len(order) - rank) * pvals[i])
-        prev = max(prev, adj)          # 単調性を保つ
-        out[i] = round(prev, 4)
-    return out
 
 
 def describe(v: np.ndarray) -> dict:
@@ -160,9 +107,7 @@ def load(recon_dir: Path, labels_csv: Path, fps: float) -> dict:
         note = (r.get("note") or "").strip()
         if not result or "not serve" in note.lower():
             continue
-        d = recon_dir / f"serve_{n:02d}"
-        f = next((d / f"{p}joints.npy" for p in PREFIXES
-                  if (d / f"{p}joints.npy").exists()), None)
+        f = find_result(recon_dir / f"serve_{n:02d}", "joints.npy")
         if f is None:
             missing.append(n)
             continue
@@ -206,7 +151,7 @@ def summarize(data: dict) -> dict:
             "p_raw": None if math.isnan(p) else round(p, 4),
         })
     for row, adj in zip(rows, holm(praw)):
-        row["p_holm"] = None if math.isnan(adj) else adj
+        row["p_holm"] = None if math.isnan(adj) else round(adj, 4)
 
     return {
         "n_total": len(serves),
@@ -221,7 +166,7 @@ def main() -> None:
     ap.add_argument("--recon", required=True, help="serve_NN/ が並ぶディレクトリ")
     ap.add_argument("--labels", required=True, help="labels.csv")
     ap.add_argument("--fps", type=float, required=True)
-    ap.add_argument("--out", default="web/data/session.json")
+    ap.add_argument("--out", type=Path, default=PAGES / "session.json", help="出力先（既定 web/data/session.json）")
     ap.add_argument("--label", default="", help="セッション名（表示用）")
     args = ap.parse_args()
 
@@ -239,25 +184,19 @@ def main() -> None:
     }
     # 骨格は1本ずつ別ファイルへ。まとめると40MB超になり、集計を見るだけでも
     # 全部読み込むことになる。
-    p = Path(args.out)
-    p.parent.mkdir(parents=True, exist_ok=True)
+    p = args.out
     sub = p.parent / "serves"
-    sub.mkdir(exist_ok=True)
     for sv in out["serves"]:
         one = {"serve": sv["serve"], "result": sv["result"],
                "label": f"#{sv['serve']} ({sv['result']})",
                "fps": args.fps, "up_axis": sv.pop("_up_axis"),
                "joints": sv.pop("_joints"),
                "metrics": sv["metrics"]}
-        c, _ = sanitize(one)
-        (sub / f"serve_{sv['serve']:02d}.json").write_text(
-            json.dumps(c, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+        write_json(sub / f"serve_{sv['serve']:02d}.json", one)
         sv.pop("metrics", None)        # 集計側では使わない。JSONを小さく保つ
     print(f"✅ {sub}/serve_NN.json  ({len(out['serves'])}本)")
 
-    clean, nans = sanitize(out)
-    p.write_text(json.dumps(clean, ensure_ascii=False, allow_nan=False),
-                 encoding="utf-8")
+    nans = write_json(p, out)
 
     s = out["summary"]
     print(f"✅ {p}  ({p.stat().st_size/1e6:.1f} MB)")

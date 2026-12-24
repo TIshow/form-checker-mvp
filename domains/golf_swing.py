@@ -29,10 +29,10 @@ from __future__ import annotations
 
 import numpy as np
 
-from core import Kinematics, joint_angle, smooth
+from core import Kinematics, detect_up_axis, joint_angle, smooth
 from core.skeleton import (
-    HEAD, PELVIS, L_ANKLE, L_ELBOW, L_FOOT, L_HIP, L_KNEE, L_SHOULDER, L_WRIST,
-    R_ANKLE, R_ELBOW, R_FOOT, R_HIP, R_KNEE, R_SHOULDER, R_WRIST,
+    HEAD, PELVIS, L_ANKLE, L_FOOT, L_HIP, L_KNEE, L_SHOULDER, L_WRIST,
+    R_ANKLE, R_FOOT, R_HIP, R_KNEE, R_SHOULDER, R_WRIST,
 )
 from domains.base import DEFAULT_CHAIN_MIN_FPS, NotImplementedDomain
 
@@ -104,7 +104,6 @@ class GolfSwing(NotImplementedDomain):
     @staticmethod
     def _hand_height(joints: np.ndarray) -> np.ndarray:
         """両手首の中点の高さ（骨盤相対）。上軸を知らない段階でも使えるよう素で計算する。"""
-        from core import detect_up_axis
         ax, sg = detect_up_axis(joints)
         return ((joints[:, L_WRIST] + joints[:, R_WRIST]) / 2 - joints[:, PELVIS])[:, ax] * sg
 
@@ -168,11 +167,6 @@ class GolfSwing(NotImplementedDomain):
         hands = (joints[:, L_WRIST] + joints[:, R_WRIST]) / 2 - joints[:, PELVIS]
         v = np.concatenate([[0.0], np.linalg.norm(np.diff(hands, axis=0), axis=-1)]) * fps
         return smooth(v, 3)
-
-    @staticmethod
-    def _top_frame(joints: np.ndarray, fps: float = 30.0) -> int:
-        hands_h = GolfSwing._hand_height(joints)
-        return GolfSwing._frames(hands_h, GolfSwing._hand_speed(joints, fps), fps)[1]
 
     def detect_phases(self, kin: Kinematics) -> dict[str, int]:
         """アドレス → テイクバック → トップ → インパクト（代用） → フィニッシュ。

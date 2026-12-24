@@ -6,11 +6,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+import domains
 from analysis import coach, lesson_coach as L
 from analysis import progress as P
 from domains.tennis_forehand_evidence import EVIDENCE, PAPERS
+from pipeline import records, report
 from tests.synth import synth_stroke
-from tools import lesson
 
 DAY, WHERE = "2026-12-03", ("tennis_forehand", "side")
 
@@ -24,7 +25,7 @@ def _record(tmp_path, seed=0, day=DAY, n=5, **kw):
         np.save(f, J + [0, 0, 6] + rng.normal(0, 0.002, J.shape))
         files.append(f)
         known.append({"contact": T["contact"]})
-    return lesson.add("s01", day, "side", 60.0, files, WHERE[0], store=tmp_path / "store", known=known, redo=True)
+    return records.add("s01", day, "side", 60.0, files, WHERE[0], store=tmp_path / "store", known=known, redo=True)
 
 
 @pytest.fixture
@@ -148,7 +149,7 @@ def test_the_report_drops_a_text_written_for_other_numbers(tmp_path, material, c
     m = L.Material(material.session, [{**r, "ref": r["mine"][0]} for r in material.rows], EVIDENCE, PAPERS, "お手本A")
     (folder / "coach.json").write_text(json.dumps(L.finish(m, _answer(m, ref=True), "x", "session")))
 
-    (rep,) = lesson.build_reports("s01", store=store)
+    (rep,) = report.build_reports("s01", store=store)
     assert rep["coach"]["main"]["title"] == "近づいて打つ"
     assert not {"compared", "reference"} & set(rep["coach"]) and "お手本A" not in json.dumps(rep, ensure_ascii=False)
     (scene,) = rep["coach"]["scenes"]
@@ -157,24 +158,23 @@ def test_the_report_drops_a_text_written_for_other_numbers(tmp_path, material, c
     assert abs(scene["pose"][scene["wrist"]][0]) * 100 == pytest.approx(ahead, abs=8)      # 絵は、打点にいちばん近いコマ
 
     _record(tmp_path)                                                   # 同じ数字でやり直しても、文章は残る
-    assert lesson.build_reports("s01", store=store)[0]["coach"]
+    assert report.build_reports("s01", store=store)[0]["coach"]
     _record(tmp_path, seed=3, turn_deg=60.0)
-    assert lesson.build_reports("s01", store=store)[0]["coach"] is None
+    assert report.build_reports("s01", store=store)[0]["coach"] is None
     assert "載せません" in capsys.readouterr().out
 
 
 def test_the_previous_lesson_is_the_last_one_before(tmp_path):
     for seed, day in enumerate(("2026-12-01", "2026-12-08", "2026-12-15")):
         _record(tmp_path, seed, day)
-    find = lambda day, **kw: (lesson.previous("s01", day, *WHERE, tmp_path / "store", **kw) or {}).get("date")
+    find = lambda day, **kw: (records.previous("s01", day, *WHERE, tmp_path / "store", **kw) or {}).get("date")
     assert find("2026-12-15") == "2026-12-08" and find("2026-12-01") is None
     assert find("2026-12-15", before="2026-12-01") == "2026-12-01"
 
 
-def test_every_domain_without_evidence_still_gets_a_report(capsys):
-    from tools.coach import load_evidence
-    assert load_evidence("tennis_backhand") == ([], {}) and "裏づけは付きません" in capsys.readouterr().out
-    assert load_evidence("tennis_forehand")[1] == PAPERS
+def test_a_domain_without_evidence_gives_an_empty_table():
+    assert domains.evidence("tennis_backhand") == ([], {})
+    assert domains.evidence("tennis_forehand") == (EVIDENCE, PAPERS)
 
 
 def test_ask_returns_the_text_and_who_answered():

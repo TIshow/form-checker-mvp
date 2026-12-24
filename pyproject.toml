@@ -5,8 +5,8 @@ description = "3D姿勢データからバイオメカ指標と改善フィード
 readme = "README.md"
 requires-python = ">=3.10"
 
-# 解析層は numpy のみに依存する。3D復元 (GVHMR) は Colab 側の
-# Python 3.10 環境で動かすため、ここには含めない。
+# 計測と判定（core, domains, analysis）は numpy だけで動く。3D復元はクラウドの GPU で動かすので、
+# そのためのライブラリは backend/ の環境の定義にある。
 dependencies = [
     "numpy>=1.23",
 ]
@@ -15,18 +15,23 @@ dependencies = [
 dev = [
     "pytest>=7.4",
 ]
+# 動画を読む・切り出す・縮める道具（tools/ のほとんど）。打球の一覧画像に Pillow を使う
+video = [
+    "imageio>=2.31",
+    "imageio-ffmpeg>=0.4",
+    "pillow>=10",
+]
+# クラウドの GPU で3D復元を動かす（backend/）。はじめに1回だけ `modal setup` でサインインする
+cloud = [
+    "modal>=1.5",
+]
 # 生成AIに、測った数字と根拠表から文章を書かせる（tools/coach.py）。API へのサインインが要る（README）
 coach = [
     "anthropic>=2.25,<3",
 ]
-# レポートをグラフ化する場合のみ
+# 重心の高さのグラフ（python -m analysis --save）を描く場合のみ
 plot = [
     "matplotlib>=3.7",
-]
-# 動画そのものを読む道具（tools/camera_motion.py）を使う場合のみ
-video = [
-    "imageio>=2.31",
-    "imageio-ffmpeg>=0.4",
 ]
 
 [build-system]
@@ -34,7 +39,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["core", "domains", "analysis"]
+packages = ["core", "domains", "analysis", "pipeline"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

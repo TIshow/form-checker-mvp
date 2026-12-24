@@ -12,11 +12,8 @@ import numpy as np
 # MHR（Meta Momentum Human Rig）→ SMPL 24
 #
 # SAM 3D Body が返すキーポイント。308点のうち**先頭70点**が体で、残りは顔
-# （`sam_3d_body/metadata/mhr70.py`）。名前は COCO 式なので、SOMA のときとは
-# 事情が違う:
-#
-#   SOMA は SMPL と同じ階層を持っていたので**並べ替えるだけ**で済んだ。
-#   MHR-70 には **骨盤も脊椎も無い**。導出が要る。
+# （`sam_3d_body/metadata/mhr70.py`）。名前は COCO 式で、**骨盤も脊椎も無い**ので、
+# そこは導出する。
 #
 # 導出したものは「ほぼ正しい位置」であって、SMPL の回帰器が出す関節とは
 # 一致しない。**手法間で絶対値を比べるときはこの差を見込むこと。**
@@ -24,7 +21,7 @@ import numpy as np
 
 MHR70_JOINTS = 70
 
-#: SMPL24 の添字 -> MHR-70 の添字。None は下の `_derive` で作る。
+#: SMPL24 の添字 -> MHR-70 の添字。None は下の `mhr70_to_smpl24` で導出する。
 SMPL24_FROM_MHR70: list[tuple[str, int | None]] = [
     ("pelvis（左右股関節の中点）", None),   # 0
     ("left-hip", 9),                        # 1

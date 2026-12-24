@@ -31,8 +31,8 @@ import numpy as np
 
 from core import Kinematics, joint_angle, smooth
 from core.skeleton import (
-    FOOT_IDS, L_ANKLE, L_FOOT, L_HIP, L_KNEE, PELVIS, R_ANKLE, R_FOOT, R_HIP,
-    R_KNEE,
+    FOOT_IDS, L_ANKLE, L_FOOT, L_HIP, L_KNEE, L_WRIST, PELVIS, R_ANKLE, R_FOOT,
+    R_HIP, R_KNEE, R_WRIST,
 )
 from domains.base import NotImplementedDomain
 
@@ -56,6 +56,39 @@ PITCH_CHAIN_MIN_FPS = 240.0
 #: **独立した2手法が1フレーム差で一致した**。どちらもリリース(f62)の
 #: 125〜167ms 前で、投球の実測レンジ（120〜150ms）に収まる。
 FOOT_PLANT_STEP_RATIO = 0.25
+
+
+def foot_plant(kin: Kinematics, lead: int, pivot: int, lo: int, hi: int) -> int:
+    """踏み出し足が着いたフレーム。「前へ出ていた足が止まる」ところを lo〜hi で探す。打撃でも使う。
+
+    lead と pivot は、踏み出し足と軸足の足首。前進は**軸足に対して**測る。体全体の並進のゆらぎに影響されず、
+    軸足は着いたままなので、これが本来のストライド。
+    """
+    if hi - lo < 2:
+        return lo
+    foot = np.delete(kin.J[:, lead] - kin.J[:, pivot], kin.up_ax, axis=1)       # 水平の2軸
+    # 移動量の**大きさ**ではなく、**踏み出す向きの成分**を見る。カメラ空間で出す手法（SAM 3D Body）では
+    # 水平2軸の片方が奥行きで、単一画像モデルはそこが最も苦手。大きさを取ると奥行きのジッタが混じり、
+    # 止まったあとも動いているように見えた。踏み出しの向きは lo → hi の変位で決める。
+    travel = foot[hi] - foot[lo]
+    n = float(np.linalg.norm(travel))
+    if n > 1e-6:
+        along = foot @ (travel / n)
+        step = np.diff(along, prepend=along[0])      # 前向きが正
+    else:
+        step = np.concatenate([[0.0], np.linalg.norm(np.diff(foot, axis=0), axis=-1)])
+    # **最大前進のフレームから前向きに**探し、前進が最初に閾値を割った点を接地とする。
+    #
+    # 「hi から遡って最後に動いていた点」も試したが、打撃で破綻した。
+    # 接地後も踏み出し足は小さく動き続ける（かかとの着地、つま先の向き
+    # 直し。単一画像モデルではそこにジッタも乗る）ので、遡ると接地が
+    # インパクトまでずれ込む。最大前進から前へ辿れば、その後の小さな
+    # 動きは閾値の下で無視される。投球の実測（GVHMR f58 / SAM 3D Body f59）
+    # はこの方法でも変わらない。
+    seg = step[lo:hi + 1]
+    peak = int(np.argmax(seg))
+    below = np.flatnonzero(seg[peak:] < FOOT_PLANT_STEP_RATIO * seg[peak])
+    return min(lo + peak + int(below[0]), hi) if len(below) else hi
 
 
 class BaseballPitch(NotImplementedDomain):
@@ -94,8 +127,8 @@ class BaseballPitch(NotImplementedDomain):
 
     def side(self, joints: np.ndarray) -> str:
         """投げる腕。リリースに向けて手首が最も速く動く方。"""
-        lw = smooth(np.linalg.norm(np.diff(joints[:, 20], axis=0), axis=-1))
-        rw = smooth(np.linalg.norm(np.diff(joints[:, 21], axis=0), axis=-1))
+        lw = smooth(np.linalg.norm(np.diff(joints[:, L_WRIST], axis=0), axis=-1))
+        rw = smooth(np.linalg.norm(np.diff(joints[:, R_WRIST], axis=0), axis=-1))
         return "R" if rw.max() >= lw.max() else "L"
 
     def detect_phases(self, kin: Kinematics) -> dict[str, int]:
@@ -111,8 +144,6 @@ class BaseballPitch(NotImplementedDomain):
         lf = kin.height(kin.J[:, lead_foot] - kin.J[:, pivot_ankle][:, None, :]).min(axis=1)
         lift = int(np.argmax(lf))                       # 足を最も上げたところ
 
-        # 接地 = 「速く下りてきた足が止まる」ところ。
-        # 高さの閾値は使わない（マウンドの傾斜で踏み出し足は軸足より低く着く）。
         # リリースを先に決める。≒ 手首が最も速いフレーム。**足上げ以降の全体**
         # から探すこと。接地以降に限ると、接地の推定が少し遅れただけで
         # ピークを跨ぎ、接地とリリースが同じフレームに潰れる（実測で起きた）。
@@ -124,43 +155,8 @@ class BaseballPitch(NotImplementedDomain):
         speed = np.concatenate([[0.0], speed])
         release = lift + int(np.argmax(speed[lift:])) if lift < kin.F - 1 else kin.F - 1
 
-        # 接地 = 「前へ出ていた足が止まる」ところ。足上げ〜リリースの間で探す。
-        # 高さは使わない（マウンドの傾斜で踏み出し足は軸足より低く着く）。
-        # 水平面の移動量の**大きさ**ではなく、**踏み出す向きの成分**を見る。
-        # カメラ空間で出す手法（SAM 3D Body）では水平2軸の片方が奥行きで、
-        # 単一画像モデルはそこが最も苦手。大きさを取ると奥行きのジッタが
-        # 混じり、止まったあとも動いているように見えた。
-        # 踏み出しの向きは「足上げ→リリース」の変位で決める。
-        # 踏み出し足の前進は**軸足に対して**測る。並進のゆらぎに影響されず、
-        # 軸足はリリースまでプレートに着いているので、これが本来のストライド。
-        hz = [a for a in (0, 1, 2) if a != kin.up_ax]
-        pivot = R_ANKLE if kin.side == "R" else L_ANKLE
-        foot_h = (kin.J[:, lead_foot[0]] - kin.J[:, pivot])[:, hz]
-        travel = foot_h[release] - foot_h[lift]
-        n = float(np.linalg.norm(travel))
-        if n > 1e-6:
-            along = foot_h @ (travel / n)
-            step = np.diff(along, prepend=along[0])      # 前向きが正
-        else:
-            step = np.concatenate(
-                [[0.0], np.linalg.norm(np.diff(foot_h, axis=0), axis=-1)])
-        # 踏み出しの**最大前進のフレームから前向きに**探し、前進が最初に
-        # 閾値を割った点を接地とする。
-        #
-        # 「リリースから遡って最後に動いていた点」も試したが、打撃で破綻した。
-        # 接地後も踏み出し足は小さく動き続ける（かかとの着地、つま先の向き
-        # 直し。単一画像モデルではそこにジッタも乗る）ので、遡ると接地が
-        # インパクトまでずれ込む。最大前進から前へ辿れば、その後の小さな
-        # 動きは閾値の下で無視される。投球の実測（GVHMR f58 / SAM 3D Body f59）
-        # はこの方法でも変わらない。
-        contact = lift
-        if release - lift >= 2:
-            seg = step[lift:release + 1]
-            peak = int(np.argmax(seg))
-            below = np.flatnonzero(seg[peak:] < FOOT_PLANT_STEP_RATIO * seg[peak])
-            contact = min(lift + peak + int(below[0]), release) if len(below) else release
-        return {"lift": lift, "foot_contact": min(contact, release),
-                "release": release}
+        contact = foot_plant(kin, lead_foot[0], pivot_ankle, lift, release)
+        return {"lift": lift, "foot_contact": contact, "release": release}
 
     #: 接地からリリースまでの、力学的にあり得る範囲 [秒]。
     #:

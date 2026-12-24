@@ -2,7 +2,7 @@
 """1本のクリップを web/clip.html で見られる形にする（競技を問わない）。
 
     python tools/make_clip.py \
-        --joints output_pitch_s3/s3_joints.npy --fps 24 \
+        --joints output/pitch_s3/s3_joints.npy --fps 24 \
         --domain baseball_pitch \
         --video videos/baseball/baseball_pitcher_form.mp4 \
         --label "投球フォーム解析"
@@ -25,10 +25,7 @@
 from __future__ import annotations
 
 import argparse
-import json
 import math
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -39,81 +36,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import analysis  # noqa: E402
 import domains  # noqa: E402
 from analysis import progress  # noqa: E402
-from core.anchor import pin_feet_by_video, still_feet  # noqa: E402
+from core.feet import pin_feet_by_video, still_feet  # noqa: E402
 from core.filter import smooth_pose  # noqa: E402
+from pipeline.files import PAGES, write_json  # noqa: E402
+from pipeline.reconstruction import check_left_right  # noqa: E402
+from pipeline.video import copy_video  # noqa: E402
 
 #: 局面の色。表示側の THREE と合わせる（0xRRGGBB）
 PHASE_COLORS = [0xF59E0B, 0xEF4444, 0x22C55E, 0x3B82F6, 0xA855F7]
-
-
-def sanitize(obj):
-    """NaN / Inf を null にする。JSON.parse が落ちるのを防ぐ。
-
-    指標が「測れなかった」ことを NaN で表すので、これは日常的に出る。
-    表示側は null を「測定できません」と出す。
-    """
-    if isinstance(obj, dict):
-        return {k: sanitize(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
-        return [sanitize(v) for v in obj]
-    if isinstance(obj, float) and not math.isfinite(obj):
-        return None
-    return obj
-
-
-def copy_video(src: Path, dest: Path, max_width: int) -> None:
-    """元動画を web/data/ へ。幅が大きすぎるときは縮める。
-
-    4K のまま置くと、表示は 500px 足らずの箱なのにブラウザが 4K を
-    デコードし続ける（実際に描画されず真っ黒になった）。送る用の
-    ファイルも無駄に重くなる。
-    """
-    try:
-        import imageio_ffmpeg
-        ff = imageio_ffmpeg.get_ffmpeg_exe()
-    except Exception:
-        ff = "ffmpeg"
-    cmd = [ff, "-y", "-loglevel", "error", "-i", str(src),
-           "-vf", f"scale='min({max_width},iw)':-2",
-           "-c:v", "libx264", "-preset", "fast", "-crf", "20",
-           "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-           # 音声は残す（オペラは音が本体。以前は -an で落としていて再生しても無音だった）
-           "-c:a", "aac", "-b:a", "128k", str(dest)]
-    try:
-        subprocess.run(cmd, check=True, capture_output=True)
-    except Exception as e:
-        print(f"⚠️ 縮小できなかったのでそのままコピーします: {e}")
-        shutil.copy2(src, dest)
-
-
-def _check_image_x(joints_path: Path, J: np.ndarray) -> None:
-    """生カメラ座標の x が画像の左右と同じ向きかを、人物検出の箱で検算する。
-
-    表示側は「被写体はカメラの +Z 側（OpenCV）」を前提に視点を置いている。
-    一度この向きを取り違えて左右逆のデモを作った。箱（画像座標）があれば
-    機械的に確かめられる。
-
-    箱の中心は、腕を広げただけでも動く。だから骨盤ではなく、**全関節を画像に写した幅の中心**と
-    比べる。骨盤で比べていたときは、その場で打つバックハンドを「左右が逆」と誤って止めた
-    （相関 −0.11。この方法なら +0.89。実際の18本で +0.76〜+1.00、鏡像にすると同じ大きさの負）。
-    """
-    bp = joints_path.with_name("s3_boxes.npy")
-    if not bp.exists():
-        return
-    boxes = np.load(bp)
-    n = min(len(boxes), len(J))
-    cx = (boxes[:n, 0] + boxes[:n, 2]) / 2
-    u = J[:n, :, 0] / J[:n, :, 2]
-    mid = (u.min(axis=1) + u.max(axis=1)) / 2
-    r = float(np.corrcoef(cx, mid)[0, 1]) if cx.std() >= 1.0 and mid.std() >= 1e-3 else 0.0
-    if abs(r) < 0.5:
-        print("   向きの検算: 動きが小さく、左右が映像と合うかを判定できません。目で確かめてください")
-        return
-    if r < 0:
-        raise SystemExit(
-            f"生座標の x と画像の x が逆向きです（相関 {r:+.2f}）。"
-            "表示の左右が反転します。復元手法の座標系の慣習を確認してください")
-    print(f"   向きの検算: 生x と 画像x の相関 {r:+.2f}（同符号。左右は映像と一致）")
 
 
 def build(joints_path: str, fps: float, domain: str, label: str,
@@ -167,7 +97,7 @@ def build(joints_path: str, fps: float, domain: str, label: str,
     res["fps"] = fps
     res["coords"] = coords
     if is_camera:
-        _check_image_x(Path(joints_path), J)
+        check_left_right(Path(joints_path), J)
     # スロー映像は「撮影fps」と「再生fps」が違う。指標は撮影fpsで計算し、
     # 動画の同期は再生fpsで行う。混ぜると動画が10倍速で走るか止まるかする。
     res["video_fps"] = playback_fps or fps
@@ -201,7 +131,7 @@ def build(joints_path: str, fps: float, domain: str, label: str,
 
     # 毎フレームの姿勢系列（ドメインが series() を持つとき）。音声と同じ時間軸に並べる
     if hasattr(d, "series"):
-        _, kin = analysis.kinematics_for(J, fps, domain, smooth_to_fps, level_window, False)
+        _, kin = analysis.kinematics_for(J, fps, domain, smooth_to_fps, level_window)
         labels = getattr(d, "series_labels", {})
         res["series"] = {k: {"label": labels.get(k, (k, "", 1, ""))[0],
                              "unit": labels.get(k, (k, "", 1, ""))[1],
@@ -302,7 +232,7 @@ def main() -> None:
     args = ap.parse_args()
 
     out = Path(args.out) if args.out else (
-        Path("web/data") / args.name / "clip.json" if args.name else Path("web/data/clip.json"))
+        PAGES / args.name / "clip.json" if args.name else PAGES / "clip.json")
     d = domains.get(args.domain)
     if args.view and args.view not in d.views:
         ap.error(f"--view は次から選んでください: {', '.join(d.views)}")
@@ -312,9 +242,7 @@ def main() -> None:
                 args.level_from, args.anchor, args.render, args.audio, args.f0_range,
                 args.contact, args.view, args.tripod)
 
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(sanitize(res), ensure_ascii=False, allow_nan=False),
-                   encoding="utf-8")
+    write_json(out, res)
     print(f"✅ {out}  ({out.stat().st_size / 1e6:.1f} MB)  {d.label}")
     print(f"   {res['metrics']['n_frames']}フレーム @{args.fps:.0f}fps")
     for p in res["phase_list"]:

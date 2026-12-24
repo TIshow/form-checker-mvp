@@ -5,7 +5,7 @@
 
 1. 細かい震えをならす（`smooth_pose`）
 2. GVHMR と組み合わせた関節（`core/combine.py`）があれば、表面をそちらへ移す（`drape`）
-3. 映像で止まっている足を、3Dでも止める（`core/anchor.py`）
+3. 映像で止まっている足を、3Dでも止める（`core/feet.py`）
 4. 床を水平にし、着いている足を床に付ける
 
 出てくる座標は、x が画像の右、y が上、z が手前（カメラ側）。床が y=0。three.js の既定のカメラと
@@ -16,11 +16,11 @@ from __future__ import annotations
 
 import numpy as np
 
-from .anchor import LEGS, bend_leg, pin_feet_by_video, pull_feet, still_feet
+from .feet import bend_leg, pin_feet_by_video, pull_feet, still_feet
 from .filter import smooth_pose
 from .geometry import steady_box, unit
-from .skeleton import (L_COLLAR, L_HIP, L_SHOULDER, NECK, PARENTS, PELVIS, R_COLLAR, R_HIP, R_SHOULDER, SPINE1,
-                       SPINE2, SPINE3)
+from .skeleton import (FEET, L_COLLAR, L_HIP, L_SHOULDER, LEGS, NECK, PARENTS, PELVIS, R_COLLAR, R_HIP, R_SHOULDER,
+                       SPINE1, SPINE2, SPINE3)
 
 #: 着いている足と床のずれがこれ以内なら、床に付ける [m]。これを超える足は、浮いているとみなす
 ON_FLOOR_M = 0.08
@@ -30,7 +30,6 @@ MIN_DEPTH_SPREAD_M = 1.0
 MARGIN = 0.015
 
 BONES = tuple((PARENTS[j], j) for j in range(1, len(PARENTS)))
-FEET = tuple(leg[2:] for leg in LEGS)
 #: 胴のうち、ひとまとまりで動く関節
 HIPS, CHEST = [PELVIS, L_HIP, R_HIP, SPINE1, SPINE2], [SPINE3, NECK, L_COLLAR, R_COLLAR, L_SHOULDER, R_SHOULDER]
 
@@ -38,7 +37,7 @@ HIPS, CHEST = [PELVIS, L_HIP, R_HIP, SPINE1, SPINE2], [SPINE3, NECK, L_COLLAR, R
 def outline(vertices: np.ndarray, focal: float, size: tuple[int, int]) -> np.ndarray:
     """体の表面（カメラ座標）を映像に戻し、ちょうど囲む枠 [左, 上, 右, 下] [px] にする。(F, 4)
 
-    関節から作る枠（`tools/find_strokes.py`）は、手足の先を余白で補うので、腕を伸ばしたコマで大きさが
+    関節から作る枠（`pipeline/people.py`）は、手足の先を余白で補うので、腕を伸ばしたコマで大きさが
     10% 以上ずれる。こちらのずれは 3% 以内（生徒の6本で、人を探す専用の検出器の枠と比べた）。
     """
     seen = vertices[..., :2] / vertices[..., 2:] * focal + np.asarray(size) / 2
@@ -117,7 +116,7 @@ def carry(vertices: np.ndarray, joints: np.ndarray, moved: np.ndarray, where: tu
     """足を止めるために joints から moved へ動かしたときの表面。体の移動、膝・足首の動き、足の向きに付いていく。
 
     膝と足首が動く量は数 cm なので、ももとすねの回転は省く（太さの変化は 2mm 未満）。足だけは、上から見た
-    向きを大きく直すことがあるので（`core/anchor.py`）、足首を通る縦の軸のまわりに回す。
+    向きを大きく直すことがあるので（`core/feet.py`）、足首を通る縦の軸のまわりに回す。
     """
     bone, s = where
     body = moved[:, PELVIS] - joints[:, PELVIS]

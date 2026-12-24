@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ゴルフの復元結果を、変更の前後で同じ物差しで並べる（issue 021 段階 2・3）。
 
-    python tools/golf_step_report.py output_golf/gv_joints.npy output_golf_yolox/gv_joints.npy
+    python tools/golf_step_report.py output/golf/gv_joints.npy output/golf_s3/s3_joints.npy
 
 引数は SMPL24 順の関節列 (F,24,3)。何本でも。
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """同じ絵を何枚ずつか並べて作ったスロー動画を、撮ったときの速さの動画に戻す。
 
-    python tools/unslow.py slow.mp4 output_x/forehand.mp4
+    python tools/unslow.py slow.mp4 output/alcaraz/forehand.mp4
 
 ネット上のスロー動画には、普通の速さで撮った映像の1枚を4枚ずつ並べただけのものがある。
 そのまま復元すると、同じ姿勢を4回ずつ推定することになり、時間も4倍になる。それだけでなく、
@@ -17,11 +17,15 @@
 from __future__ import annotations
 
 import argparse
-import subprocess
+import sys
 from pathlib import Path
 
 import imageio_ffmpeg
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from pipeline.video import ffmpeg  # noqa: E402
 
 #: 絵の変わり目を探すときの縮小サイズ
 SMALL = 160
@@ -31,8 +35,7 @@ MOST = 16
 
 def changes(video: Path) -> np.ndarray:
     """隣り合うコマの差（明るさの平均）。長さは コマ数−1。"""
-    raw = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-i", str(video), "-vf", f"scale={SMALL}:{SMALL},format=gray",
-                          "-fps_mode", "passthrough", "-f", "rawvideo", "-"], check=True, capture_output=True).stdout
+    raw = ffmpeg("-i", str(video), "-vf", f"scale={SMALL}:{SMALL},format=gray", "-fps_mode", "passthrough", "-f", "rawvideo", "-")
     F = np.frombuffer(raw, np.uint8).reshape(-1, SMALL, SMALL).astype(np.int16)
     return np.abs(np.diff(F, axis=0)).mean(axis=(1, 2))
 
@@ -69,9 +72,8 @@ def main() -> None:
     fps = args.fps or next(imageio_ffmpeg.read_frames(str(args.video)))["fps"]
     args.out.parent.mkdir(parents=True, exist_ok=True)
     pick = "+".join(f"eq(n\\,{i})" for i in keep)
-    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-v", "error", "-i", str(args.video), "-an",
-                    "-vf", f"select='{pick}',setpts=N/{fps}/TB", "-r", str(fps), "-c:v", "libx264", "-crf", "14",
-                    "-pix_fmt", "yuv420p", str(args.out)], check=True)
+    ffmpeg("-i", str(args.video), "-an", "-vf", f"select='{pick}',setpts=N/{fps}/TB", "-r", str(fps),
+           "-c:v", "libx264", "-crf", "14", "-pix_fmt", "yuv420p", str(args.out))
     print(f"✅ {args.out}: {n}枚のうち、違う絵は{len(keep)}枚（{k}枚ずつの繰り返し ＝ 1/{k}の速さのスロー）。"
           f"{fps:g}fps で {len(keep) / fps:.2f} 秒")
 

@@ -2,7 +2,7 @@
 //
 //   pose2d <動画> <1秒に何枚見るか> <出力.json>
 //
-// `tools/find_strokes.py` が必要なときに自動でコンパイルして使う。
+// `pipeline/people.py` が必要なときに自動でコンパイルして使う。
 import AVFoundation
 import Foundation
 import Vision

@@ -1,6 +1,6 @@
-"""関節列の時間方向の平滑化。
+"""関節列を、計測の前に整える。時間方向の平滑化と、カメラの傾きの較正（`level_from_upright`）。
 
-## 何のためにあるか
+## 何のために平滑化するか
 
 単一画像モデル（SAM 3D Body）はフレームごとに独立に推定するので、
 フレーム間にジッタが乗る。通常の映像では「速い腕にだけ 1.9倍」程度で済んだが、
@@ -28,6 +28,8 @@
 from __future__ import annotations
 
 import numpy as np
+
+from .skeleton import HEAD, L_ANKLE, R_ANKLE
 
 
 def window_for(fps: float, target_fps: float | None) -> int:
@@ -104,7 +106,6 @@ def level_from_upright(joints: np.ndarray, lo: int, hi: int) -> tuple[np.ndarray
 
     戻り値: (回転後の関節列, 直した角度[deg])。区間が無効なら回さない。
     """
-    from .skeleton import HEAD, L_ANKLE, R_ANKLE
     J = np.asarray(joints, dtype=float)
     lo, hi = max(0, int(lo)), min(len(J), int(hi))
     if hi - lo < 1:

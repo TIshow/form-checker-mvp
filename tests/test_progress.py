@@ -8,18 +8,19 @@ import pytest
 
 import domains
 from analysis import progress as P
-from tests.synth import synth_serve, synth_stroke
-from tests.test_serve_analysis import _golf_swing, _pitch, _standing, _swing
+from pipeline import reconstruction, records, report
+from pipeline.files import write_json
+from tests.synth import synth_batting, synth_golf, synth_pitch, synth_serve, synth_standing, synth_stroke
 
 #: 競技ごとの合成動作
 MOTIONS = {
     "tennis_serve": lambda: synth_serve(fps=30)[0],
     "tennis_forehand": lambda: synth_stroke("forehand", fps=30)[0],
     "tennis_backhand": lambda: synth_stroke("backhand", fps=30)[0],
-    "golf_swing": _golf_swing,
-    "baseball_pitch": lambda: _pitch()[0],
-    "baseball_swing": lambda: _swing()[0],
-    "opera_posture": lambda: _standing(np.zeros((60, 3))),
+    "golf_swing": synth_golf,
+    "baseball_pitch": lambda: synth_pitch()[0],
+    "baseball_swing": lambda: synth_batting()[0],
+    "opera_posture": lambda: synth_standing(np.zeros((60, 3))),
 }
 
 
@@ -165,7 +166,6 @@ def test_a_swing_with_missing_numbers_is_not_the_one_drawn():
 
 
 def _record(tmp_path, student, day, name, n=5, seed=0, view=None):
-    from tools import lesson
     rng = np.random.default_rng(seed)
     J, files = MOTIONS[name](), []
     for i in range(n):
@@ -175,48 +175,45 @@ def _record(tmp_path, student, day, name, n=5, seed=0, view=None):
         files.append(f)
     d = domains.get(name)
     view = view or next(iter(d.views))
-    lesson.add(student, day, view, 30.0, files, name, P.progress_metrics(name, view, "SAM 3D Body")[0], store=tmp_path / "store")
+    records.add(student, day, view, 30.0, files, name, P.progress_metrics(name, view, "SAM 3D Body")[0], store=tmp_path / "store")
 
 
 @pytest.mark.parametrize("name", domains.names())
 def test_lesson_round_trip(tmp_path, name):
     """記録 → 比較 → JSON が、どの競技でも最後まで通ること。"""
-    from tools import lesson
     for seed, day in enumerate(("2026-12-01", "2026-12-15")):
         _record(tmp_path, "s01", day, name, seed=seed)
-    (rep,) = lesson.build_reports("s01", store=tmp_path / "store")
+    (rep,) = report.build_reports("s01", store=tmp_path / "store")
     d = domains.get(name)
     assert rep["comparable"] and rep["before"]["n"] == rep["after"]["n"] == 5
     assert rep["view"] in next(iter(d.views.values())) and "（" not in rep["view"]
     assert tuple(rep["after"]["poses"]) == d.report_phases
-    lesson._dump(tmp_path / "r.json", rep)
+    write_json(tmp_path / "r.json", rep)
     json.loads((tmp_path / "r.json").read_text())
 
 
 @pytest.mark.parametrize("name", domains.names())
 def test_the_first_lesson_gets_a_report_without_verdicts(tmp_path, name):
     """1回目は比べる相手がいない。数字と姿勢だけを出し、判定は付けないこと。"""
-    from tools import lesson
     _record(tmp_path, "s01", "2026-12-01", name)
-    (rep,) = lesson.build_reports("s01", store=tmp_path / "store")
+    (rep,) = report.build_reports("s01", store=tmp_path / "store")
     assert rep["before"] is None and not rep["note"] and rep["after"]["n"] == 5 and rep["after"]["poses"]
     assert rep["rows"][0]["focus"] and rep["rows"][0]["key"] == rep["focus"]
     assert not any("verdict" in r or "diff" in r or r["before"] for r in rep["rows"])
-    lesson._dump(tmp_path / "r.json", rep)
+    write_json(tmp_path / "r.json", rep)
 
     _record(tmp_path, "s01", "2026-12-15", name, seed=1)
-    assert lesson.build_reports("s01", store=tmp_path / "store")[0]["before"]["date"] == "2026-12-01"
-    assert lesson.build_reports("s01", after="2026-12-01", store=tmp_path / "store")[0]["before"] is None
+    assert report.build_reports("s01", store=tmp_path / "store")[0]["before"]["date"] == "2026-12-01"
+    assert report.build_reports("s01", after="2026-12-01", store=tmp_path / "store")[0]["before"] is None
 
 
 @pytest.mark.parametrize("dates", [{}, {"after": "2026-12-02"}, {"before": "2026-12-02"},
                                    {"before": "2026-12-01", "after": "2026-12-01"}])
 def test_a_day_without_a_record_is_refused(tmp_path, dates):
-    from tools import lesson
     if dates:
         _record(tmp_path, "s01", "2026-12-01", "tennis_serve")
     with pytest.raises(SystemExit, match="記録がありません"):
-        lesson.build_reports("s01", store=tmp_path / "store", **dates)
+        report.build_reports("s01", store=tmp_path / "store", **dates)
 
 
 @pytest.mark.parametrize("name", domains.names())
@@ -236,8 +233,7 @@ def test_whole_body_drift_does_not_move_the_compared_numbers(name):
 
 def test_slow_motion_is_steadied_before_measuring(tmp_path):
     """240fps・1枚ずつ推定する手法のぶれで、接地とインパクトを取り違えないこと。"""
-    from tools import lesson
-    slow, *_, contact, fps = _swing()
+    slow, *_, contact, fps = synth_batting()
     k = int(240 / fps)
     t = np.arange((len(slow) - 1) * k + 1) / k
     J = np.stack([np.interp(t, np.arange(len(slow)), c) for c in slow.reshape(len(slow), -1).T], -1).reshape(-1, 24, 3)
@@ -247,7 +243,7 @@ def test_slow_motion_is_steadied_before_measuring(tmp_path):
         f = tmp_path / prefix / f"{prefix}_joints.npy"
         f.parent.mkdir()
         np.save(f, J)
-        ses = lesson.add(prefix, "2026-12-01", "side", 240.0, [f], "baseball_swing", store=tmp_path / "store")
+        ses = records.add(prefix, "2026-12-01", "side", 240.0, [f], "baseball_swing", store=tmp_path / "store")
         got[prefix] = ses["swings"][0]["metrics"]
         assert np.array_equal(np.load(tmp_path / "store" / prefix / "2026-12-01" / "baseball_swing-side" / "swing_01.npy"),
                               J)                           # 生を残す
@@ -258,27 +254,24 @@ def test_slow_motion_is_steadied_before_measuring(tmp_path):
 @pytest.mark.parametrize("fps, method, same", [(30, "SAM 3D Body", True), (60, "SAM 3D Body", True),
                                                (240, "SAM 3D Body", False), (240, "GVHMR", True)])
 def test_normal_speed_footage_is_left_alone(fps, method, same):
-    from tools import lesson
     J = np.random.default_rng(0).normal(size=(40, 24, 3))
-    assert np.array_equal(lesson.steady(J, fps, method), J) == same
+    assert np.array_equal(reconstruction.steady(J, fps, method), J) == same
 
 
 def test_each_kind_of_stroke_is_compared_with_its_own_last_time(tmp_path):
     """1日にフォアもバックも記録する。別の打ち方や別の競技とは比べないこと。"""
-    from tools import lesson
     for day, name in (("2026-12-01", "golf_swing"), ("2026-12-08", "tennis_forehand"),
                       ("2026-12-15", "tennis_backhand"), ("2026-12-15", "tennis_forehand")):
         _record(tmp_path, "s01", day, name, seed=int(day[-2:]))
-    fore, back = lesson.build_reports("s01", store=tmp_path / "store")
+    fore, back = report.build_reports("s01", store=tmp_path / "store")
     assert (fore["domain_label"], back["domain_label"]) == ("テニス フォアハンド", "テニス バックハンド")
     assert fore["before"]["date"] == "2026-12-08" and back["before"] is None and not back["note"]
 
 
 def test_another_camera_position_is_explained_not_compared(tmp_path):
-    from tools import lesson
     for day, view in (("2026-12-01", "side"), ("2026-12-08", "front"), ("2026-12-15", "side")):
         _record(tmp_path, "s01", day, "tennis_forehand", view=view, seed=int(day[-2:]))
-    build = lambda **kw: lesson.build_reports("s01", store=tmp_path / "store", **kw)[0]
+    build = lambda **kw: report.build_reports("s01", store=tmp_path / "store", **kw)[0]
     rep = build(after="2026-12-08")
     assert rep["before"] is None and "横から" in rep["note"] and rep["view"] == "前"
     rep = build()                                       # 間に別の向きの回があっても、同じ向きの前回と比べる
@@ -288,7 +281,7 @@ def test_another_camera_position_is_explained_not_compared(tmp_path):
 def test_wrong_options_stop_before_the_reconstruction(monkeypatch):
     """復元は1本に数分かかる。向きやテーマの書き間違いは、その前に止める。"""
     from tools import lesson
-    monkeypatch.setattr(lesson, "reconstruct", lambda *a: pytest.fail("復元が始まってしまった"))
+    monkeypatch.setattr(records, "reconstruct", lambda *a: pytest.fail("復元が始まってしまった"))
     base = ["lesson.py", "add", "--student", "s01", "--fps", "60", "--videos", "x.mp4"]
     for extra, word in ((["--view", "face_on", "--method", "gvhmr"], "--view"),
                         (["--domain", "golf_swing", "--view", "face_on", "--method", "sam3d",
@@ -304,7 +297,6 @@ def cloud(monkeypatch, tmp_path):
     """Modal の代わり。呼ばれた手法と動画を記録し、`fail` に入れた組だけ失敗する。"""
     from contextlib import contextmanager
     from types import SimpleNamespace
-    from tools import lesson
     calls, given, fail = [], [], set()
 
     @contextmanager
@@ -315,7 +307,7 @@ def cloud(monkeypatch, tmp_path):
             given.append((boxes, lens))
             if (part, video.name) in fail:
                 raise RuntimeError("out of memory")
-            files = {lesson.BACKENDS[part][1]: np.full((4, 24, 3), len(video.read_bytes()), float) + np.arange(24)[:, None]}
+            files = {reconstruction.BACKENDS[part][1]: np.full((4, 24, 3), len(video.read_bytes()), float) + np.arange(24)[:, None]}
             if part == "gvhmr":
                 files["gv_cam_joints.npy"] = files["gv_joints.npy"] * 2
             out = {"render.mp4": b"v", "_fps": "60"}
@@ -325,13 +317,13 @@ def cloud(monkeypatch, tmp_path):
             return out
         yield send
 
-    monkeypatch.setattr(lesson, "cloud", fake)
-    monkeypatch.setattr(lesson, "person_boxes", lambda v: np.array([[1.04, 2, 3, len(v.name)]]))
+    monkeypatch.setattr(reconstruction, "cloud", fake)
+    monkeypatch.setattr(reconstruction, "person_boxes", lambda v: np.array([[1.04, 2, 3, len(v.name)]]))
     videos = [tmp_path / f"serve_{i}.mp4" for i in range(5)]
     for i, v in enumerate(videos):
         v.write_bytes(b"x" * (i + 1))
     return SimpleNamespace(calls=calls, given=given, fail=fail, videos=videos, run=lambda vs, method="gvhmr", fps=60.0, lens=None:
-                           lesson.reconstruct(vs, tmp_path / "recon", method, fps, lens))
+                           reconstruction.reconstruct(vs, tmp_path / "recon", method, fps, lens))
 
 
 @pytest.mark.parametrize("method, name", [("gvhmr", "gv_joints.npy"), ("sam3d", "s3_joints.npy")])
@@ -344,8 +336,7 @@ def test_videos_go_to_the_chosen_method_and_keep_their_order(cloud, method, name
 
 
 def test_both_methods_get_the_same_person_and_lens_and_become_one(cloud, monkeypatch):
-    from tools import lesson
-    monkeypatch.setattr(lesson, "combine", lambda gvhmr, sam3d, fps: gvhmr + 100 * sam3d + 10000 * fps)
+    monkeypatch.setattr(reconstruction, "combine", lambda gvhmr, sam3d, fps: gvhmr + 100 * sam3d + 10000 * fps)
     got = cloud.run(cloud.videos[:2], "both", lens=24)
     assert sorted(cloud.calls) == [(p, f"serve_{i}.mp4") for p in ("gvhmr", "sam3d") for i in range(2)]
     for v in ("serve_0.mp4", "serve_1.mp4"):
@@ -361,22 +352,20 @@ def test_both_methods_get_the_same_person_and_lens_and_become_one(cloud, monkeyp
 
 def test_the_second_method_gets_a_box_that_fits_the_body(monkeypatch, tmp_path):
     """GVHMR は枠の大きさから距離を決める。先に済んだ SAM 3D Body の体の表面から、ぴったりの枠を作ること。"""
-    from tools import lesson
-    monkeypatch.setattr(lesson, "person_boxes", lambda v: np.array([[1.0, 2, 3, 4]] * 8))
-    monkeypatch.setattr(lesson, "video_info", lambda v: {"width": 1000, "height": 800})
-    assert lesson.box_for(Path("x.mp4"), tmp_path, None) == [[1.0, 2, 3, 4]] * 8
+    monkeypatch.setattr(reconstruction, "person_boxes", lambda v: np.array([[1.0, 2, 3, 4]] * 8))
+    monkeypatch.setattr(reconstruction, "video_info", lambda v: {"width": 1000, "height": 800})
+    assert reconstruction.box_for(Path("x.mp4"), tmp_path, None) == [[1.0, 2, 3, 4]] * 8
     body = np.array([[-0.4, -0.9, 0], [0.5, 0.8, 0], [0, 0, 0.1]])                      # 6m 先の、高さ 1.7m の体
     np.save(tmp_path / "s3_vertices.npy", np.repeat((body * 1e4).round().astype(np.int16)[None], 8, 0))
     np.save(tmp_path / "s3_cam_t.npy", np.repeat([[0.0, 0, 6]], 8, 0))
     f = np.hypot(1000, 800) / 6                                                         # 6m 先の 1m が何 px か
     room = 0.015 * 1.7 * f
     want = [500 - 0.4 * f - room, 400 - 0.9 * f - room, 500 + 0.5 * f + room, 400 + 0.8 * f + room]
-    np.testing.assert_allclose(lesson.box_for(Path("x.mp4"), tmp_path, None), [want] * 8, atol=0.1)
+    np.testing.assert_allclose(reconstruction.box_for(Path("x.mp4"), tmp_path, None), [want] * 8, atol=0.1)
 
 
 def test_a_failed_video_is_the_only_one_redone(cloud, monkeypatch):
-    from tools import lesson
-    monkeypatch.setattr(lesson, "combine", lambda gvhmr, sam3d, fps: sam3d)
+    monkeypatch.setattr(reconstruction, "combine", lambda gvhmr, sam3d, fps: sam3d)
     cloud.fail.add(("gvhmr", "serve_2.mp4"))
     with pytest.raises(SystemExit, match="serve_2.mp4"):
         cloud.run(cloud.videos, "both")
@@ -387,11 +376,10 @@ def test_a_failed_video_is_the_only_one_redone(cloud, monkeypatch):
 
 
 def test_results_that_do_not_line_up_are_not_recorded(cloud, monkeypatch):
-    from tools import lesson
 
     def uneven(gvhmr, sam3d, fps):
         raise ValueError("コマ数が違います")
-    monkeypatch.setattr(lesson, "combine", uneven)
+    monkeypatch.setattr(reconstruction, "combine", uneven)
     with pytest.raises(SystemExit, match="serve_0.mp4"):
         cloud.run(cloud.videos[:1], "both")
 
@@ -405,8 +393,7 @@ def test_a_recut_video_with_the_same_name_is_not_mistaken_for_the_old_one(cloud)
 @pytest.mark.parametrize("info, fps, word", [({"seconds": 360.0, "fps": 60.0}, 60.0, "360 秒"),
                                              ({"seconds": 3.4, "fps": 59.94}, 30.0, "60fps")])
 def test_an_uncut_or_mislabelled_video_is_refused_before_the_reconstruction(cloud, monkeypatch, info, fps, word):
-    from tools import lesson
-    monkeypatch.setattr(lesson, "video_info", lambda p: info)
+    monkeypatch.setattr(reconstruction, "video_info", lambda p: info)
     with pytest.raises(SystemExit, match=word):
         cloud.run(cloud.videos, fps=fps)
     assert cloud.calls == []
@@ -422,15 +409,13 @@ def test_the_same_video_twice_is_refused_before_the_reconstruction(cloud):
 
 def test_the_same_swing_is_not_counted_twice(tmp_path):
     """同じ動作を足すとばらつきが小さく見え、「変わった」と言いすぎる。"""
-    from tools import lesson
     _record(tmp_path, "s01", "2026-12-01", "tennis_serve")
     again = sorted(tmp_path.glob("tennis_serve_*/s3_joints.npy"))[:1]
     with pytest.raises(SystemExit, match="記録済み"):
-        lesson.add("s01", "2026-12-01", "side", 30.0, again, "tennis_serve", store=tmp_path / "store")
-    assert len(lesson.load("s01", "2026-12-01", "tennis_serve", "side", tmp_path / "store")["swings"]) == 5
+        records.add("s01", "2026-12-01", "side", 30.0, again, "tennis_serve", store=tmp_path / "store")
+    assert len(records.load("s01", "2026-12-01", "tennis_serve", "side", tmp_path / "store")["swings"]) == 5
 
 
 def test_student_name_cannot_escape_the_store(tmp_path):
-    from tools import lesson
     with pytest.raises(SystemExit):
-        lesson.load("../secret", "2026-12-01", "tennis_serve", "side", tmp_path)
+        records.load("../secret", "2026-12-01", "tennis_serve", "side", tmp_path)

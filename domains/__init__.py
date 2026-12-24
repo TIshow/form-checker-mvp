@@ -7,15 +7,7 @@
     d = domains.get("golf_swing")
     domains.names()        # -> ['tennis_serve', 'golf_swing', ...]
 
-## 実装の状態
-
-  tennis_serve     実装済み。TIER A 2件 / TIER B 2件
-  tennis_forehand  指標のみ。打点は打球音から（tools/find_strokes.py）
-  tennis_backhand  同上
-  golf_swing       指標のみ。判定は出典を確認してから
-  baseball_pitch   指標のみ。240fps 以上の撮影が前提
-  baseball_swing   指標のみ。打撃。接地とインパクト（手の最速で代用）
-  opera_posture    指標のみ。音声側（core/audio.py）が未実装
+何が測れて何を判定するかは `domains/README.md`。
 
 新しい競技を足すときは `NotImplementedDomain` を継承し、
 `measure` まで書いて `judge` は空のまま出すこと。根拠のない閾値を
@@ -23,6 +15,8 @@
 """
 
 from __future__ import annotations
+
+from importlib import import_module
 
 from .baseball_pitch import BaseballPitch
 from .baseball_swing import BaseballSwing
@@ -39,7 +33,7 @@ _REGISTRY = {d.name: d for d in (
     GolfSwing(), BaseballPitch(), BaseballSwing(), OperaPosture(),
 )}
 
-__all__ = ["get", "names", "DEFAULT", "TennisServe", "TennisForehand", "TennisBackhand",
+__all__ = ["get", "names", "evidence", "DEFAULT", "TennisServe", "TennisForehand", "TennisBackhand",
            "GolfSwing", "BaseballPitch", "BaseballSwing", "OperaPosture"]
 
 
@@ -56,3 +50,12 @@ def get(name: str | None = None):
 
 def names() -> list[str]:
     return list(_REGISTRY)
+
+
+def evidence(name: str) -> tuple[list[dict], dict]:
+    """根拠表（`domains/<競技>_evidence.py`）と、出典の一覧。まだ無い競技なら空。"""
+    try:
+        table = import_module(f".{name}_evidence", __name__)
+    except ModuleNotFoundError:
+        return [], {}
+    return list(table.EVIDENCE), getattr(table, "PAPERS", {})
