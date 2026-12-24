@@ -158,6 +158,25 @@ def first(session: dict) -> dict:
     return {"comparable": True, "reasons": [], "focus": focus, "rows": rows}
 
 
+def table(session: dict) -> list[dict]:
+    """指標ごとに、1本ずつの値を並べた表。測れなかった本は None。
+
+    比べる指標の後ろに、1本を見るときだけの指標（`detail_metrics`）を足す。どの本でも測れなかった指標は出さない。
+    """
+    d = domains.get(session["domain"])
+    skip = unreliable(session["domain"], session["view"], session["method"])
+    keys = [*progress_metrics(session["domain"], session["view"], session["method"]),
+            *(k for k in getattr(d, "detail_metrics", ()) if k not in skip)]
+    rows = []
+    for k in keys:
+        label, unit, digits, note = d.metric_labels.get(k, (k, "", 2, ""))
+        values = [v if isinstance(v := s["metrics"].get(k), (int, float)) and math.isfinite(v) else None
+                  for s in session["swings"]]
+        if any(v is not None for v in values):
+            rows.append({"key": k, "label": label, "unit": unit, "digits": digits, "note": note, "mine": values})
+    return rows
+
+
 def _rows(themed: dict, before: dict | None, after: dict) -> tuple[str | None, list[dict]]:
     """(テーマ, 指標ごとの行)。テーマは `themed` の回に決めてあったもの。"""
     d = domains.get(after["domain"])

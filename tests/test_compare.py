@@ -1,0 +1,242 @@
+"""お手本と横に並べるページ: 足と床、左右、切り出す枠、スロー動画の戻し方。"""
+import re
+import subprocess
+import sys
+
+import imageio_ffmpeg
+import numpy as np
+import pytest
+
+from core import skeleton as S
+from core import surface
+from core.anchor import pin_feet_by_video
+from tests.synth import synth_stroke
+from tools import compare_lesson as C
+from tools import unslow
+
+FPS = 60.0
+
+
+def _skin(J, per=8, thick=0.03):
+    """骨のまわりに点を並べた、体の表面の代わり (F, n, 3)。"""
+    s = np.linspace(0, 1, per)[:, None]
+    ring = thick * np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0]])
+    return np.concatenate([J[:, None, p] * (1 - s) + J[:, None, c] * s + o for p, c in surface.BONES for o in ring], axis=1)
+
+
+def _filmed(slope=0.0, shake=0.0, camera="side_right", **kw):
+    """6m 先で、その場で打つ1本。床は奥へ行くほど slope だけ下がり、奥行きが1コマごとに揺れる。(関節, 正解)"""
+    J, T = synth_stroke(camera=camera, **kw)
+    c, s = np.array([1, slope]) / np.hypot(1, slope)
+    J = J @ np.array([[1, 0, 0], [0, c, s], [0, -s, c]]).T
+    J = J - J[0, S.PELVIS] + [0, 0, 6]
+    return J * (1 + np.random.default_rng(0).normal(0, shake, (len(J), 1, 1))), T
+
+
+# -- 体の表面を、見るための座標に置く -----------------------------------------------
+@pytest.mark.parametrize("slope", [0.0, 0.12])
+def test_standing_feet_stay_put_on_a_level_floor(slope):
+    J, T = _filmed(slope, shake=0.01)
+    held = surface.hold_feet(J, _skin(J), FPS)
+    N, V = surface.place(held, slope, *held["joints"][round(T["contact"] * FPS), S.PELVIS, [0, 2]])
+    raw = np.ptp(J[:, S.L_ANKLE], axis=0).max()
+    for ankle, toe in ((S.L_ANKLE, S.L_FOOT), (S.R_ANKLE, S.R_FOOT)):
+        assert np.ptp(N[:, ankle], axis=0).max() < 0.02 < 0.2 < raw
+        sole = V[:, held["where"][0] == surface.BONES.index((ankle, toe)), 1].min(1)
+        assert np.abs(sole).max() < 0.01                                # 浮きも、めり込みもしない
+
+
+def _step(J, lift, heading):
+    """右足のつま先を置いたまま、かかとを lift [°] まで上げ、上から見た向きを heading [°] にする。"""
+    up, way = np.radians(lift) * np.ones(len(J)), np.radians(heading) * np.ones(len(J))
+    J = J.copy()
+    J[:, S.R_ANKLE] = J[:, S.R_FOOT] - 0.2 * np.c_[np.cos(up) * np.cos(way), np.sin(up), np.cos(up) * np.sin(way)]
+    return J
+
+
+def _way(J):
+    d = J[:, S.R_FOOT] - J[:, S.R_ANKLE]
+    return np.degrees(np.unwrap(np.arctan2(d[:, 2], d[:, 0])))
+
+
+def test_the_toe_stays_while_the_heel_lifts():
+    """足の真ん中で止めると、残っているはずのつま先が滑る。"""
+    J, _ = _filmed(shake=0.01)
+    J = _step(J, np.interp(np.arange(len(J)), [15, 45], [25, 70]), 0)
+    N = pin_feet_by_video(J, FPS)
+    assert np.ptp(N[:, S.R_FOOT], axis=0).max() < 0.02
+    assert np.ptp(N[:, S.R_ANKLE], axis=0).max() > 0.08
+
+
+@pytest.mark.parametrize("turn, held", [(25 * np.sin(np.arange(500) / 9), True), (np.linspace(0, 90, 60), False)])
+def test_a_standing_foot_turns_only_when_the_video_shows_it(turn, held):
+    """横から見える足の向きは、映像にほとんど表れない。復元の揺れは止め、本当に回ったときは付いていく。"""
+    J, _ = _filmed()
+    turn = np.resize(turn, len(J)) if held else np.interp(np.arange(len(J)), np.arange(60), turn)
+    N = pin_feet_by_video(_step(J, 25, turn), FPS)
+    assert np.ptp(N[:, S.R_FOOT], axis=0).max() < 0.02
+    assert (np.ptp(_way(N)) < 10) if held else (np.ptp(_way(N)) > 60)
+
+
+def test_letting_go_of_a_foot_does_not_jolt_the_body():
+    """右足を止めたあと、奥行きの違う左足へ踏み替えても、体が跳ねないこと。"""
+    J, _ = _filmed(shake=0.01)
+    t = np.arange(len(J))
+    for leg, (a, b), apart in (((S.L_KNEE, S.L_ANKLE, S.L_FOOT), (len(J) // 2, len(J)), 0.3), ((S.R_KNEE, S.R_ANKLE, S.R_FOOT), (0, len(J) // 2), -0.3)):
+        away = np.clip(np.maximum(a - t, t - b + 1), 0, 8) / 8
+        J[:, leg[1:]] += (np.c_[apart * away, -0.1 * away, 0.2 * away])[:, None]
+    N = pin_feet_by_video(J, FPS)
+    assert np.abs(np.diff(N[:, S.PELVIS], 2, axis=0)).max() < 0.03
+
+
+def test_the_body_is_not_mirrored():
+    """画面の右にあるものは右に、カメラに近いものは手前に置くこと。"""
+    J, T = _filmed()
+    c = round(T["contact"] * FPS)
+    held = surface.hold_feet(J, _skin(J), FPS)
+    N, _ = surface.place(held, 0.0, *J[c, S.PELVIS, [0, 2]])
+    seen, put = (X[c] - X[c, S.PELVIS] for X in (J, N))
+    np.testing.assert_allclose(put, seen * [1, -1, -1], atol=0.02)
+
+
+def test_the_surface_follows_the_joints():
+    J, _ = _filmed()
+    V = _skin(J)
+    where = surface.attach(V, J)
+    np.testing.assert_allclose(surface.carry(V, J, J + [0.3, -0.1, 0.2], where), V + [0.3, -0.1, 0.2], atol=1e-9)
+    bent = J.copy()
+    bent[:, [S.L_ANKLE, S.L_FOOT]] += [0, 0, 0.05]                      # 左の足首だけ動かす
+    moved = np.abs(surface.carry(V, J, bent, where) - V).max(axis=(0, 2))
+    left = np.isin(where[0], [surface.BONES.index(b) for b in ((S.L_KNEE, S.L_ANKLE), (S.L_ANKLE, S.L_FOOT))])
+    assert moved[left].max() == pytest.approx(0.05) and moved[~left].max() == 0
+
+
+def test_the_shoe_turns_with_the_foot():
+    """向きを直した足の表面が、形を変えずに、足首を軸に付いてくること。"""
+    J, _ = _filmed()
+    V, turned = _skin(J), J.copy()
+    where, a, d = surface.attach(V, J), J[:, S.L_ANKLE], J[:, S.L_FOOT] - J[:, S.L_ANKLE]
+    turned[:, S.L_FOOT] = a + np.c_[-d[:, 2], d[:, 1], d[:, 0]]         # 上から見て90°
+    out, foot = surface.carry(V, J, turned, where), where[0] == surface.BONES.index((S.L_ANKLE, S.L_FOOT))
+    was, now = (X[:, foot] - a[:, None] for X in (V, out))
+    np.testing.assert_allclose(now, np.stack([-was[..., 2], was[..., 1], was[..., 0]], -1), atol=1e-9)
+    other = np.isin(where[0], [surface.BONES.index(b) for b in ((S.L_ANKLE, S.L_FOOT), (S.L_KNEE, S.L_ANKLE))], invert=True)
+    np.testing.assert_allclose(out[:, other], V[:, other], atol=1e-9)
+
+
+def test_floor_slope_needs_feet_at_different_depths():
+    """体の大きさの推定がクリップごとに違っても、傾きは同じ。奥行きが足りなければ直さない。"""
+    z = np.array([4.0, 5, 6])
+    clips = [np.c_[0 * z, tall + 0.1 * z, z] for tall in (1.0, 1.3)]
+    assert surface.floor_slope(clips) == pytest.approx(0.1)
+    assert surface.floor_slope([c[:1] for c in clips]) == surface.floor_slope([]) == 0
+
+
+def test_smoothing_keeps_the_arc_of_the_swing():
+    t = np.arange(40) / FPS
+    arc = np.c_[t ** 2, 3 * t, 1 - t]
+    np.testing.assert_allclose(surface.smooth_pose(arc, FPS), arc, atol=1e-9)
+    noisy = arc + np.random.default_rng(0).normal(0, 0.01, arc.shape)
+    assert np.std(surface.smooth_pose(noisy, FPS) - arc) < 0.7 * 0.01
+    np.testing.assert_array_equal(surface.smooth_pose(noisy, 30.0), noisy)
+
+
+# -- 並べる -------------------------------------------------------------------
+def _clip(camera="side_right", run=0.0, stop=True):
+    """打点まで run [m] 走ってくる1本。stop でなければ、そのまま走り抜ける。"""
+    J, T = _filmed(camera=camera)
+    c = round(T["contact"] * FPS)
+    way = (np.arange(len(J)) - c) * run / c
+    J = J + (np.minimum(way, 0) if stop else way)[:, None, None] * [1, 0, 0]
+    held = surface.hold_feet(J, _skin(J), FPS)
+    return {"joints": J, "size": (1920, 1080), "held": held}, {"takeback": c - 12, "contact": c, "finish": c + 20}
+
+
+@pytest.mark.parametrize("camera, net", [("side_right", 1), ("side_left", -1)])
+def test_the_net_is_on_the_side_the_hand_swings_to(camera, net):
+    clip, ph = _clip(camera)
+    c, J = ph["contact"], clip["joints"]
+    assert np.sign(J[c, S.R_WRIST, 0] - J[c, S.PELVIS, 0]) == net
+    ways = dict(C.viewpoints("side", [(J, ph)], True))
+    assert ways["ネット側"] == [net, 0, 0] and ways["後ろ"] == [-net, 0, 0]
+    assert next(iter(ways.values())) == [0, 0, 1]                       # 1つ目は、撮ったカメラから見た向き
+
+
+def test_a_reference_filmed_from_the_other_side_is_refused():
+    clips = [(c["joints"], ph) for c, ph in map(_clip, ("side_right", "side_left"))]
+    with pytest.raises(SystemExit, match="向きが逆"):
+        C.viewpoints("side", clips, True)
+
+
+@pytest.mark.parametrize("run", [0.0, 1.5, 3.0])
+def test_the_video_window_moves_only_as_far_as_it_must(run):
+    """腰を真ん中に置く。走り込んで枠から出るときだけ、決めた幅の中でずらす。"""
+    clip, ph = _clip(run=run)
+    (x, y, w, h), _, scale = C.windows(clip, ph, C.VIDEO_HALF)
+    seen = C.on_video(clip)
+    off = (seen[ph["contact"], S.PELVIS, 0] - (x + w / 2)) / scale
+    assert w / scale == pytest.approx(2 * C.VIDEO_HALF, abs=0.02) and h / scale == pytest.approx(C.BELOW + C.ABOVE, abs=0.02)
+    if run == 0:
+        assert abs(off) < 0.02
+    elif run == 1.5:
+        assert 0.05 < off < C.SHIFT and x <= seen[..., 0].min() - 0.08 * scale
+    else:
+        assert off == pytest.approx(C.SHIFT, abs=0.02)
+
+
+def test_a_player_who_never_stops_can_still_be_shown():
+    """着いた足が無くても、床の高さを決めて作れること。"""
+    clip, ph = _clip(run=3.0, stop=False)
+    assert not clip["held"]["runs"]
+    (_, y, _, h), _, scale = C.windows(clip, ph, C.VIDEO_HALF)
+    lowest = C.on_video(clip)[ph["contact"], [S.L_FOOT, S.R_FOOT], 1].max()
+    assert (y + h - lowest) / scale == pytest.approx(C.BELOW, abs=0.06)
+    _, V = surface.place(clip["held"], 0.0, 0.0, 6.0)
+    assert np.median(V[..., 1].min(1)) == pytest.approx(0, abs=1e-6)
+
+
+@pytest.mark.parametrize("box", [[100, 50, 400, 300], [-60, -40, 400, 300], [500, 300, 400, 300]])
+def test_a_window_outside_the_picture_is_filled_with_black(box):
+    size = (640, 480)
+    pw, ph, left, top, w, h, x, y = map(int, re.fullmatch(
+        r"pad=(\d+):(\d+):(\d+):(\d+):color=0x101513,crop=(\d+):(\d+):(\d+):(\d+)", C.crop(box, size)).groups())
+    assert [x - left, y - top, w, h] == box
+    assert 0 <= x and 0 <= y and x + w <= pw and y + h <= ph and pw >= size[0] + left and ph >= size[1] + top
+
+
+# -- スロー加工の動画を、撮ったときの速さに戻す ----------------------------------------
+def _write_video(path, frames, fps=30):
+    F, h, w = frames.shape
+    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{w}x{h}",
+                    "-r", str(fps), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path)], input=frames.tobytes(), check=True)
+
+
+def _moving(n):
+    """四角が毎コマ動く、n 枚の絵。"""
+    F = np.full((n, 96, 96), 40, np.uint8)
+    for i in range(n):
+        F[i, 30:60, 3 * i:3 * i + 25] = 230
+    return F
+
+
+@pytest.mark.parametrize("first", [4, 2])
+def test_slow_motion_made_by_repeating_pictures_is_undone(tmp_path, monkeypatch, first):
+    """4枚ずつ並べた動画から、違う絵を1枚ずつ、順番どおりに取り出すこと。始まりが途中からでも。"""
+    real, slow, out = _moving(20), tmp_path / "slow.mp4", tmp_path / "out" / "real.mp4"
+    _write_video(slow, np.repeat(real, 4, axis=0)[4 - first:])
+    assert unslow.repeats(unslow.changes(slow))[0] == 4
+    monkeypatch.setattr(sys, "argv", ["unslow", str(slow), str(out)])
+    unslow.main()
+    raw = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-i", str(out), "-pix_fmt", "gray", "-f", "rawvideo", "-"],
+                         check=True, capture_output=True).stdout
+    got = np.frombuffer(raw, np.uint8).reshape(-1, 96, 96)
+    assert len(got) == 20 and np.abs(got.astype(int) - real).mean(axis=(1, 2)).max() < 5
+
+
+def test_a_normal_video_is_not_thinned_out(tmp_path, monkeypatch):
+    video = tmp_path / "real.mp4"
+    _write_video(video, _moving(20))
+    monkeypatch.setattr(sys, "argv", ["unslow", str(video), str(tmp_path / "out.mp4")])
+    with pytest.raises(SystemExit, match="この道具は要りません"):
+        unslow.main()
+    assert not (tmp_path / "out.mp4").exists()

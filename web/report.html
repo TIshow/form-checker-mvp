@@ -41,28 +41,52 @@
   nav a { padding:6px 14px; border:1px solid var(--line); border-radius:999px; background:#fff; color:inherit; text-decoration:none; }
   nav a[aria-current] { background:var(--ink); border-color:var(--ink); color:#fff; }
   #printed { display:none; white-space:pre-wrap; }
+  /* AIレポート（coach.js）。印刷では1枚目がまとめと練習、2枚目が姿勢と数字 */
+  .coach h2 { font-size:19px; margin:0 0 2px; } .coach h3 { font-size:16px; margin:0 0 8px; } .coach h4 { margin:0; line-height:1.5; }
+  .coach p { margin:0 0 8px; } .coach ul, .coach ol { margin:0; padding:0; list-style:none; } .coach a { color:inherit; white-space:nowrap; }
+  .coach .by, .coach .basis { font-size:12px; color:var(--mute); } .coach .basis { margin:4px 0 0; }
+  .coach .lead { font-size:17px; line-height:1.8; margin:8px 0 18px; }
+  .coach .kind { font-size:13px; font-weight:600; color:var(--after); margin:0 0 2px; }
+  .coach .main { border-left:4px solid var(--after); padding-left:14px; margin-bottom:18px; } .coach .main h4 { font-size:21px; margin-bottom:4px; }
+  .coach .good ul { display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:10px 20px; } .coach .good b { display:block; }
+  .coach .part { margin-top:22px; }
+  .coach .menu { display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:10px; }
+  .coach .menu > li { border:1px solid var(--line); border-radius:8px; padding:12px 14px; display:flex; flex-direction:column; }
+  .coach .menu ol { counter-reset:s; margin:0 0 10px; } .coach .menu ol li { counter-increment:s; position:relative; padding-left:24px; margin-bottom:4px; }
+  .coach .menu ol li::before { content:counter(s); position:absolute; left:0; top:.3em; width:17px; height:17px; border-radius:50%; border:1px solid var(--after); color:var(--after); font-size:11px; font-weight:700; line-height:15px; text-align:center; }
+  .coach dl { margin:auto 0 0; font-size:14px; } .coach dt { color:var(--mute); font-size:12px; } .coach dd { margin:0 0 4px; }
+  .coach .menu .basis { border-top:1px solid var(--line); padding-top:6px; margin-top:6px; }
+  .coach .scenes { display:flex; gap:12px; margin-top:12px; } .coach .scenes figure { margin:0; flex:1; } .coach figcaption { font-size:12px; line-height:1.5; text-align:center; } .coach figcaption b { display:block; font-size:13px; }
+  @media (min-width:561px) { .coach .main { display:grid; grid-template-columns:minmax(0,1fr) 270px; column-gap:24px; align-content:start; } .coach .main > * { grid-column:1; } .coach .main > .scenes { grid-area:1 / 2 / span 6; margin:0; align-items:center; } }
   @media (max-width:560px) { .poses { grid-template-columns:repeat(var(--m),minmax(0,1fr)); } }
   @media print {
     @page { size:A4; margin:10mm; }
     body { background:#fff; font-size:12px; } main { padding:0 1px; max-width:none; }
-    section { break-inside:avoid; margin-top:8px; padding:10px 12px; } button, textarea, nav { display:none; }
+    section { break-inside:avoid; margin-top:8px; padding:10px 12px; } button, textarea, nav, .screen { display:none; }
     #printed { display:block; min-height:4em; }
     /* 生徒に渡す1枚に収める */
-    h1 { font-size:20px; } h2 { font-size:14px; margin-bottom:6px; } .meta, thead th { font-size:11px; }
+    h1 { font-size:20px; } header + .meta { margin:0; } h2 { font-size:14px; margin-bottom:6px; } .meta, thead th { font-size:11px; }
     .big b { font-size:28px; } .big .was { font-size:18px; } .verdict { margin:4px 0 0; }
     svg.dots { max-width:330px; margin:2px 0; } th, td { padding:5px 8px 5px 0; }
     .poses { grid-template-columns:repeat(var(--n),minmax(0,102px)); }
     .poses figcaption { font-size:10px; white-space:nowrap; }
     body { line-height:1.5; } p { margin:5px 0; }
+    /* 長くなったら次のページへ流す。まるごと送ると、1枚目が見出しだけになる */
+    .coach { break-inside:auto; font-size:11px; padding:8px 12px; } .coach .menu > li, .coach .main, .coach .good, .coach .practice + .part { break-inside:avoid; }
+    .coach h2 { font-size:15px; } .coach h3 { font-size:13px; margin-bottom:4px; } .coach p { margin:0 0 4px; }
+    .coach .lead { font-size:13px; line-height:1.6; margin:2px 0 8px; } .coach .part { margin-top:8px; }
+    .coach .main { grid-template-columns:minmax(0,1fr) 200px; margin-bottom:8px; } .coach .main h4 { font-size:16px; } .coach .menu h4 { font-size:12px; }
+    .coach .menu > li { padding:8px 10px; } .coach .menu ol { margin-bottom:6px; } .coach .menu ol li { margin-bottom:2px; padding-left:20px; } .coach .menu ol li::before { width:15px; height:15px; line-height:13px; font-size:10px; }
+    .coach > .by:last-child { display:none; } .coach .by, .coach .basis, .coach dt, .coach figcaption { font-size:9px; } .coach dl { font-size:11px; } .coach dd { margin:0 0 2px; } .coach figcaption b { font-size:11px; }
   }
 </style>
 <main id="app"><p>読み込み中…</p></main>
 <script type="module">
+import { coachHtml, day, esc } from "./coach.js";
+
 const BONES = [[1,0],[2,0],[3,0],[4,1],[5,2],[6,3],[7,4],[8,5],[9,6],[10,7],[11,8],[12,9],[13,9],[14,9],
   [15,12],[16,13],[17,14],[18,16],[19,17],[20,18],[21,19],[22,20],[23,21]];
-const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
 const app = document.getElementById("app");
-const day = s => { const [y, m, d] = s.split("-"); return `${+y}年${+m}月${+d}日`; };
 const num = (v, r) => v == null ? "—" : v.toFixed(r.digits);
 const unit = r => r.unit ? ` ${r.unit}` : "";
 
@@ -97,13 +121,21 @@ function frame(sides) {
   return { half: Math.max(0.6, ...pts.map(p => Math.abs(p[0]))) + 0.1, top: Math.max(1.7, ...pts.map(p => p[1])) + 0.1 };
 }
 
-function pose(a, b, { half, top }) {
+function pose(a, b, { half, top }, extra = "") {
   // 前回と今回を足元で重ねる。大きさは揃えない（同じ人なので）
   const draw = (P, color, width) => BONES.map(([i, j]) =>
     `<line x1="${P[i][0]}" y1="${-P[i][1]}" x2="${P[j][0]}" y2="${-P[j][1]}" stroke="${color}" stroke-width="${width}" stroke-linecap="round"/>`).join("")
     + `<circle cx="${P[15][0]}" cy="${-P[15][1]}" r=".07" fill="${color}"/>`;
   return `<svg viewBox="${-half} ${-top} ${half * 2} ${top + 0.06}">`
-    + (a ? draw(a, "#b3bec8", 0.028) : "") + draw(b, "#0b7a5b", 0.034) + `</svg>`;
+    + (a ? draw(a, "#b3bec8", 0.028) : "") + draw(b, "#0b7a5b", 0.034) + extra + `</svg>`;
+}
+
+// 文章が指している場面。腰から真下への線と、そこから手首までの距離を重ねる
+function scene(s, box, label) {
+  const [x, y] = s.pose[s.wrist], line = (x1, y1, x2, y2, more) => `<line x1="${x1}" y1="${-y1}" x2="${x2}" y2="${-y2}" ${more}/>`;
+  const reach = s.reach ? line(0, 0, 0, Math.max(y, s.pose[0][1]), 'stroke="#5f6d7c" stroke-width=".012" stroke-dasharray=".04 .03"')
+    + line(0, y, x, y, 'stroke="#c2410c" stroke-width=".03"') + `<circle cx="${x}" cy="${-y}" r=".035" fill="#c2410c"/>` : "";
+  return `<figure>${pose(null, s.pose, box, reach)}<figcaption>${s.stroke}本目の${esc(label)}<b>${esc(s.reach)}</b></figcaption></figure>`;
 }
 
 function render(d, store, tabs) {
@@ -120,6 +152,11 @@ function render(d, store, tabs) {
     <p class="meta">${first ? "" : `前回 ${day(d.before.date)}（${d.before.n}本） → 今回 `}${day(d.after.date)}（${d.after.n}本）</p>`];
   if (d.demo) html.push(`<section class="alert"><b>見本です。</b>画面を確かめるためのもので、実際のレッスンの記録ではありません。</section>`);
   if (d.note) html.push(`<section class="alert">${esc(d.note)}</section>`);
+  if (d.coach) html.push(`<section class="coach"><h2>今日のまとめと練習</h2><p class="by">測った数字をもとに、AIが下書きした文章です。<span class="screen">生徒に渡す前に読んで、足りないことは下の「コーチから」に書き足してください。</span></p>${coachHtml(d.coach, list => {
+      if (list !== d.coach.main.see || !d.coach.scenes.length) return "";
+      const all = d.coach.scenes, box = frame([{ poses: Object.fromEntries(all.map((s, i) => [i, s.pose])) }]);
+      return `<div class="scenes">${all.map(s => scene(s, box, d.phase_labels[s.phase])).join("")}</div>`;
+    })}</section>`);
   if (!d.comparable) {
     html.push(`<section class="alert"><h2>今回は比べられません</h2><ul>${d.reasons.map(r => `<li>${esc(r)}</li>`).join("")}</ul>
       <p>このまま比べると、フォームの違いと見分けがつきません。</p></section>`);

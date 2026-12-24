@@ -15,9 +15,9 @@ dependencies = [
 dev = [
     "pytest>=7.4",
 ]
-# 生成AIに根拠付きの改善点を書かせる（tools/coach.py）。ANTHROPIC_API_KEY が要る
+# 生成AIに、測った数字と根拠表から文章を書かせる（tools/coach.py）。API へのサインインが要る（README）
 coach = [
-    "anthropic>=0.40",
+    "anthropic>=2.25,<3",
 ]
 # レポートをグラフ化する場合のみ
 plot = [

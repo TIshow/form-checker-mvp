@@ -62,6 +62,33 @@ def test_a_hand_behind_the_body_gives_no_contact_numbers(away, seen):
     assert all(np.isfinite(m[k]) for k in ("knee_min_deg", "shoulder_turn_deg", "lean_forward_deg"))
 
 
+@pytest.mark.parametrize("hand", HANDS)
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_end_of_the_swing_is_where_the_hand_goes_furthest_around(kind, hand):
+    """腕が前へ伸びたところで手はいったん遅くなる。そこを振り終わりにしないこと。"""
+    J, T = synth_stroke(kind, hand, "side_right")
+    c = round(T["contact"] * 60)
+    order = [*range(c + 5), *[c + 4] * 6, *range(c + 5, c + 15), *range(c + 14, c, -1)]    # 途中で止まり、振り切ってから戻る
+    assert _measure(J[order], T, kind)["phases"]["finish"] == pytest.approx(c + 20, abs=1)
+
+
+@pytest.mark.parametrize("hand", HANDS)
+def test_how_long_both_hands_stay_on_the_racket(hand):
+    J, T = synth_stroke(hand=hand, camera="side_right")
+    hit, other = (S.R_WRIST, S.L_WRIST) if hand == "right" else (S.L_WRIST, S.R_WRIST)
+    c = round(T["contact"] * 60)
+    for back, pct in ((0.6, 60), (0.99, 100)):
+        off = round((T["contact"] - 0.75 + 0.06 * np.log(back / (1 - back))) * 60)      # 肩が back まで回ったところで離す
+        J[:, other] = J[:, hit] + [0, 0.8, 0]
+        J[:off + 1, other] = J[:off + 1, hit] + [0, 0.1, 0]
+        assert _measure(J, T, "forehand")["both_hands_pct"] == pytest.approx(pct, abs=5)
+    J[c + 10, hit] = J[c + 10, S.L_SHOULDER if hand == "right" else S.R_SHOULDER] + [0.2, 0, 0]
+    assert _measure(J, T, "forehand")["wrap_cm"] == pytest.approx(20)
+    assert np.isnan(_measure(J[:c + 20], T, "forehand")["wrap_cm"])                     # 振り抜く前に切れた動画
+    J, T = synth_stroke("backhand", hand)
+    assert not {"both_hands_pct", "wrap_cm"} & set(_measure(J, T, "backhand"))
+
+
 def test_a_leg_lifted_while_running_is_not_a_deep_knee_bend():
     J, T = synth_stroke()
     m = _measure(J, T, "forehand")
@@ -284,7 +311,7 @@ def test_a_mirrored_body_is_caught_even_when_the_player_stands_still(stood_still
 
 def test_a_foot_still_in_the_video_is_still_in_3d():
     """奥行きが1コマごとに揺れても、止まっている足は止まり、骨の長さは変わらないこと。"""
-    from core.anchor import _LEGS, pin_feet_by_video
+    from core.anchor import LEGS, pin_feet_by_video
     J, _ = synth_stroke("backhand", camera="behind")
     J = np.repeat(J[:1], 60, 0) + [0, 0, 6 - J[0, S.PELVIS, 2]]
     J[30:, [S.R_ANKLE, S.R_FOOT]] += [0.3, 0, 0]                    # 途中で右足だけ踏み替える
@@ -296,7 +323,7 @@ def test_a_foot_still_in_the_video_is_still_in_3d():
     assert moved(noisy, S.L_ANKLE, 0, 60) > 0.3
     assert max(moved(out, S.L_ANKLE, 0, 60), moved(out, S.R_ANKLE, 0, 30), moved(out, S.R_ANKLE, 30, 60)) < 0.02
     assert out[45, S.R_ANKLE, 0] - out[15, S.R_ANKLE, 0] == pytest.approx(0.3, abs=0.03)
-    for h, k, a, toe in _LEGS:
+    for h, k, a, toe in LEGS:
         for p, q in ((h, k), (k, a), (a, toe)):
             np.testing.assert_allclose(np.linalg.norm(out[:, p] - out[:, q], axis=1),
                                        np.linalg.norm(noisy[:, p] - noisy[:, q], axis=1), atol=1e-6)

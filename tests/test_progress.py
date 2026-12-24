@@ -149,6 +149,12 @@ def test_reasons_use_words_people_know():
     assert "正面" in why and "飛球線の後方" in why and "face_on" not in why
 
 
+def test_the_table_lists_every_swing_and_hides_what_cannot_be_measured():
+    values = {"contact_ahead_cm": [30, 40], "contact_apart_cm": [1, 2], "both_hands_pct": [100, float("nan")], "wrap_cm": [None, None]}
+    rows = {r["key"]: r["mine"] for r in P.table(_session(values, domain="tennis_forehand", view="side"))}
+    assert rows == {"contact_ahead_cm": [30, 40], "both_hands_pct": [100, None]}
+
+
 def test_a_swing_with_missing_numbers_is_not_the_one_drawn():
     """手が隠れて測れなかった打球は腕の絵も崩れている。中央値に近くても代表にしない。"""
     v = {k: [1.0, 2.0, 3.0] for k in domains.get("golf_swing").headline}

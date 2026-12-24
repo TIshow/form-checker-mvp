@@ -681,13 +681,16 @@ def _golf_evidence():
     return EVIDENCE
 
 
-def test_golf_evidence_entries_are_well_formed():
+@pytest.mark.parametrize("name", ["golf_swing", "tennis_forehand"])
+def test_evidence_entries_are_well_formed(name):
+    import importlib
     from domains import base
-    from domains.golf_swing import GolfSwing
-    known = set(GolfSwing.metric_labels) | {"kinetic_chain", "downswing_s", "backswing_s",
-             "x_factor_max_deg", "lead_knee_at_top_deg", "spine_tilt_address_deg", "grip_spread_mean_cm"}
-    ids = set()
-    for e in _golf_evidence():
+    mod = importlib.import_module(f"domains.{name}_evidence")
+    known, ids, papers = set(domains.get(name).metric_labels), set(), getattr(mod, "PAPERS", None)
+    if name == "golf_swing":
+        known |= {"kinetic_chain", "downswing_s", "backswing_s", "x_factor_max_deg", "lead_knee_at_top_deg",
+                  "spine_tilt_address_deg", "grip_spread_mean_cm"}
+    for e in mod.EVIDENCE:
         assert e["id"] not in ids, f"id 重複 {e['id']}"; ids.add(e["id"])
         assert e["tier"] in (base.TIER_A, base.TIER_B, base.TIER_C)
         assert e["verified"] in ("本文確認", "未確認")
@@ -697,6 +700,7 @@ def test_golf_evidence_entries_are_well_formed():
         if e["tier"] in (base.TIER_A, base.TIER_B):
             assert e["verified"] == "本文確認", f"{e['id']}: tier {e['tier']} は本文確認が要る"
             assert "§" in e["source"] or "Abstract" in e["source"], f"{e['id']}: セクション番号まで書くこと"
+            assert papers is None or e["source"][1:].split("]")[0] in papers, f"{e['id']}: 出典の記号が PAPERS に無い"
 
 
 def test_coach_validate_keeps_only_verified_tier_ab_with_matching_metric():
@@ -725,16 +729,18 @@ def test_coach_run_with_fake_client_produces_saved_shape():
     assert "G-A1" in prompt and "tempo_ratio" in prompt and "根拠表" in prompt
 
     class _Msg:  # anthropic の返り値の形だけ真似る
-        content = [type("B", (), {"text": '前置き {"improvements": [{"title":"t","metric":"downswing_s",'
+        stop_reason, model = "end_turn", "fake"
+        content = [type("B", (), {"type": "text", "text": '前置き {"improvements": [{"title":"t","metric":"downswing_s",'
                                           '"observed":"x","evidence_id":"G-B1","why":"w","advice":"a","confidence":"low"}],'
                                           '"observations": [], "not_measured": ["側屈"], "caveats": ["30fps"]} 後置き'})()]
 
     class _Client:
-        class messages:
-            @staticmethod
-            def create(**kw):
-                assert kw["system"] == coach.SYSTEM
-                return _Msg()
+        class beta:
+            class messages:
+                @staticmethod
+                def create(**kw):
+                    assert kw["system"] == coach.SYSTEM
+                    return _Msg()
 
     out = coach.run(inp, client=_Client(), model="fake")
     assert out["improvements"][0]["evidence_id"] == "G-B1"

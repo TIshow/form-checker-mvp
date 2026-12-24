@@ -49,7 +49,6 @@ import importlib
 import json
 import logging
 import re
-import shutil
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -64,8 +63,9 @@ sys.path.insert(0, str(ROOT))
 
 import analysis  # noqa: E402
 import domains  # noqa: E402
-from analysis import progress  # noqa: E402
+from analysis import lesson_coach, progress  # noqa: E402
 from core.filter import temporal_smooth, window_for  # noqa: E402
+from core.skeleton import SIDED  # noqa: E402
 from domains.base import short  # noqa: E402
 from domains.tennis_stroke import stroke_of  # noqa: E402
 from tools.find_strokes import KINDS  # noqa: E402
@@ -240,7 +240,7 @@ def add(student: str, day: str, view: str, fps: float, joints: list[Path], domai
             raise SystemExit(f"{src} は記録済みです。同じ動作を2回は数えられません（作り直すときは --redo）")
         seen.append(J)
     if redo:
-        shutil.rmtree(d, ignore_errors=True)
+        _forget(d)
     d.mkdir(parents=True, exist_ok=True)
     for i, (src, J) in enumerate(zip(joints, new)):
         extra = {"known": known[i]} if known else {}
@@ -250,6 +250,12 @@ def add(student: str, day: str, view: str, fps: float, joints: list[Path], domai
         ses["swings"].append({"file": name, "source": str(src), **extra, "metrics": m})
     _dump(path, ses)
     return ses
+
+
+def _forget(folder: Path) -> None:
+    """記録を捨てる。AIレポート（coach.json）は残す。数字が変わっていれば、載せるときに外れる（`written`）。"""
+    for old in [*folder.glob("swing_*.npy"), folder / "session.json"]:
+        old.unlink(missing_ok=True)
 
 
 # -- ラリーから切り出した打球 --------------------------------------------------
@@ -307,7 +313,7 @@ def add_clips(student: str, day: str, clips: Path, method: str, drop: set[int] =
             groups.setdefault(name, []).append((result, {"contact": c["contact_in_clip"]}))
     if redo:
         for name in names:
-            shutil.rmtree(_folder(student, day, name, cut["view"], store), ignore_errors=True)
+            _forget(_folder(student, day, name, cut["view"], store))
     return [add(student, day, cut["view"], cut["fps"], [r for r, _ in groups[name]], name, focus, store,
                 [k for _, k in groups[name]]) for name in names if name in groups]
 
@@ -324,6 +330,40 @@ def load(student: str, day: str, domain: str, view: str, store: Path = STORE) ->
     return json.loads((_folder(student, day, domain, view, store) / "session.json").read_text())
 
 
+def previous(student: str, day: str, domain: str, view: str, store: Path = STORE, before: str | None = None) -> dict | None:
+    """同じ打ち方・同じ向きの、1つ前の記録。before を渡すと、その日のもの。無ければ None。"""
+    same = [r for r in recorded(student, store) if r[1:] == (domain, view) and (r[0] == before if before else r[0] < day)]
+    return load(student, *same[-1], store) if same else None
+
+
+def written(folder: Path, ses: dict) -> dict | None:
+    """AIレポート（tools/coach.py）。記録をやり直して数字が変わっていたら、載せない。
+
+    お手本と並べた話は外す。お手本の映像は、自分で見るためのものだから（tools/compare_lesson.py）。
+    """
+    try:
+        c = json.loads((folder / "coach.json").read_text())
+    except FileNotFoundError:
+        return None
+    if not lesson_coach.fits(c, progress.table(ses)):
+        print(f"   ⚠️ {folder} のAIレポートは、いまの数字より前に書かれたものなので載せません")
+        return None
+    return {k: v for k, v in c.items() if k not in ("compared", "reference")}
+
+
+def scenes(coach: dict, ses: dict, folder: Path) -> list[dict]:
+    """AIレポートの「いちばん直したいところ」が指している場面の姿勢。文章の横に図で出す。"""
+    d, out = domains.get(ses["domain"]), []
+    key, words = getattr(d, "reach", {}).get(ses["view"], (None, ""))
+    for s in coach["main"]["see"]:
+        sw = ses["swings"][s["stroke"] - 1]
+        m, J = sw["metrics"], steady(np.load(folder / sw["file"]), ses["fps"], ses["method"])
+        side = SIDED["wrist"][0 if m.get(d.side_key) == "R" else 1]
+        out.append({**s, "pose": progress.pose_images(J, {"": m["phases"][s["phase"]]})[""], "wrist": side,
+                    "reach": f"{words}{m[key]:.0f}cm" if s["phase"] == "contact" and m.get(key) is not None else ""})
+    return out
+
+
 def build_reports(student: str, before: str | None = None, after: str | None = None,
                   comment: str = "", store: Path = STORE, demo: bool = False) -> list[dict]:
     """その日に記録した、打ち方と向きの組ごとに1つずつ。"""
@@ -336,11 +376,10 @@ def build_reports(student: str, before: str | None = None, after: str | None = N
     def one(domain: str, view: str) -> dict:
         d = domains.get(domain)
         past = [r for r in all_ if r[1] == domain and (r[0] == before if before else r[0] < after)]
-        same = [r for r in past if r[2] == view]
         b = load(student, after, domain, view, store)
-        a = load(student, *same[-1], store) if same else None      # 最初の1回は、比べる相手がいない
+        a = previous(student, after, domain, view, store, before)      # 最初の1回は、比べる相手がいない
         res = progress.compare(a, b) if a else progress.first(b)
-        note = "" if same or not past else (f"前回（{past[-1][0]}）は{short(d.views[past[-1][2]])}から撮ったので、"
+        note = "" if a or not past else (f"前回（{past[-1][0]}）は{short(d.views[past[-1][2]])}から撮ったので、"
                                             "比べていません。同じ向きで撮ると比べられます。")
 
         def side(ses: dict) -> dict:
@@ -350,8 +389,11 @@ def build_reports(student: str, before: str | None = None, after: str | None = N
             return {"date": ses["date"], "n": len(ses["swings"]), "swing": i + 1,
                     "poses": progress.pose_images(J, {k: sw["metrics"]["phases"][k] for k in d.report_phases})}
 
-        return {"student": student, "domain_label": short(d.label), "view": short(d.views[view]),
+        folder = _folder(student, after, domain, view, store)
+        coach = written(folder, b)
+        return {"student": student, "folder": str(folder.relative_to(store)), "domain_label": short(d.label), "view": short(d.views[view]),
                 "method": b["method"], "fps": b["fps"], "comment": comment, "demo": demo, "note": note,
+                "coach": coach and {**coach, "scenes": scenes(coach, b, folder)},
                 "phase_labels": d.phase_labels, "before": side(a) if a else None, "after": side(b), **res}
 
     return [one(domain, view) for day, domain, view in all_ if day == after]
@@ -419,6 +461,8 @@ def main() -> None:
         print(f"■ {rep['domain_label']}（{rep['view']}から、{rep['after']['n']}本）")
         for why in rep["reasons"] + ([rep["note"]] if rep["note"] else []):
             print(f"   ⚠️ {why}")
+        if not rep["coach"]:
+            print(f"   AIレポートはまだありません。付けるには: python tools/coach.py --lesson {rep['folder']}")
         for r in rep["rows"]:
             if not rep["before"] and r["after_mean"] is not None:
                 print(f"   {'★' if r['focus'] else ' '} {r['label']}: {r['after_mean']:.{r['digits']}f} {r['unit']}")

@@ -30,6 +30,8 @@ from domains import get as get_domain
 from domains.base import TIER_A, TIER_B
 
 DEFAULT_MODEL = "claude-opus-5"
+#: 考える量も含めた上限。少ないと、考えている途中で切れて答えが返らない
+MAX_TOKENS = 16000
 
 SYSTEM = """あなたはスポーツバイオメカニクスの助言者です。日本語で書きます。
 与えられた「計測値」と「根拠表」だけを材料にします。根拠表に無い数値・文献・
@@ -141,15 +143,26 @@ def parse_json(text: str) -> dict:
     return json.loads(m.group(0))
 
 
-def run(inp: CoachInput, client=None, model: str = DEFAULT_MODEL) -> dict:
-    """client は `anthropic.Anthropic()` 互換（messages.create）。テストでは偽物を渡す。"""
+def ask(system: str, prompt: str, model: str, client=None, schema: dict | None = None) -> tuple[str, str]:
+    """生成AIに1回聞いて、(本文, 答えたモデル) を返す。schema を渡すと、その形の JSON だけが返る。
+
+    安全装置が誤って断ったときは、同じ呼び出しの中で別のモデルが引き継ぐ（fallbacks）。だから、頼んだモデルと
+    答えたモデルが違うことがある。client は `anthropic.Anthropic()` 互換で、テストでは偽物を渡す。
+    """
     if client is None:
         import anthropic  # 任意依存。pyproject の [coach]
         client = anthropic.Anthropic()
-    prompt = build_prompt(inp)
-    msg = client.messages.create(model=model, max_tokens=2000, system=SYSTEM,
-                                 messages=[{"role": "user", "content": prompt}])
-    text = "".join(getattr(b, "text", "") for b in msg.content)
+    output = {"effort": "high", **({"format": {"type": "json_schema", "schema": schema}} if schema else {})}
+    msg = client.beta.messages.create(model=model, max_tokens=MAX_TOKENS, system=system, output_config=output,
+                                      messages=[{"role": "user", "content": prompt}],
+                                      betas=["server-side-fallback-2026-07-01"], fallbacks="default")
+    if msg.stop_reason != "end_turn":
+        raise ValueError(f"生成AIの答えが最後まで返りませんでした（{msg.stop_reason}）。もう一度実行してください")
+    return next(b.text for b in reversed(msg.content) if b.type == "text"), msg.model
+
+
+def run(inp: CoachInput, client=None, model: str = DEFAULT_MODEL) -> dict:
+    text, model = ask(SYSTEM, build_prompt(inp), model, client)
     out = validate(parse_json(text), inp.evidence)
     out.update({"generated_by": model, "generated_at": date.today().isoformat(),
                 "clip": inp.clip_name, "domain": inp.domain,

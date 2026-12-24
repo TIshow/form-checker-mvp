@@ -305,19 +305,24 @@ def reconstruct(video_bytes: bytes, name: str,
     # みなす（パスを渡したときだけ BGR として読む）。cv2 は BGR なので、
     # そのまま渡すと赤と青が入れ替わった画像を推定させることになる。
     # 落ちも警告もせず、黙って精度だけ下がる。
-    kps, missing = [], []
+    kps, verts, cams, missing = [], [], [], []
     for i in range(len(rgb)):
         out = estimator.process_one_image(
             rgb[i], bboxes=boxes[i].reshape(1, 4), bbox_thr=0.0, use_mask=False)
         if not out:
             missing.append(i)
             kps.append(kps[-1] if kps else np.zeros((len(mhr_names), 3)))
+            verts.append(verts[-1] if verts else np.zeros((int(np.max(estimator.faces)) + 1, 3), np.int16))
+            cams.append(cams[-1] if cams else np.zeros(3))
             continue
         d = out[0]
         k = np.asarray(d["pred_keypoints_3d"], dtype=float)
         # カメラ空間へ。pred_keypoints_3d は根基準なので平行移動を足す
         k = k + np.asarray(d["pred_cam_t"], dtype=float).reshape(1, 3)
         kps.append(k)
+        cams.append(np.asarray(d["pred_cam_t"], dtype=float).reshape(3))
+        # 体の表面。根基準のまま 0.1mm 単位の整数にする（1コマ 110KB）
+        verts.append(np.round(np.asarray(d["pred_vertices"], dtype=float) * 1e4).astype(np.int16))
         if i % 20 == 0:
             print(f"  {i}/{len(rgb)}")
 
@@ -333,10 +338,18 @@ def reconstruct(video_bytes: bytes, name: str,
     # 画像上の箱 (F,4) xyxy。生座標の x と画像の x の向きが同じかを検算できる
     # （骨盤の x の増減と箱の中心の増減が同符号なら OpenCV 慣習で合っている）。
     np.save(bbuf, boxes.astype(np.float32))
+    # 体の表面（MHR、Apache-2.0）。頂点は s3_mhr_keypoints から pred_cam_t を引いた座標と同じ原点
+    vbuf, fbuf, tbuf = io.BytesIO(), io.BytesIO(), io.BytesIO()
+    np.save(vbuf, np.stack(verts))
+    np.save(fbuf, np.asarray(estimator.faces, dtype=np.int32))
+    np.save(tbuf, np.stack(cams).astype(np.float32))
     return {
         "s3_joints.npy": jbuf.getvalue(),
         "s3_mhr_keypoints.npy": kbuf.getvalue(),
         "s3_boxes.npy": bbuf.getvalue(),
+        "s3_vertices.npy": vbuf.getvalue(),
+        "s3_faces.npy": fbuf.getvalue(),
+        "s3_cam_t.npy": tbuf.getvalue(),
         "_fps": str(video_fps or ""),
         "_missing": str(len(missing)),
         "_lost": str(lost),

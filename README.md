@@ -11,7 +11,7 @@
 |---|---|
 | 測る | SAM 3D Body（商用可）。サーブの上下の動きは GVHMR が要るが、有料のレッスンで使う前に登録が要る |
 | 意味づけ | `domains/` の局面・指標・根拠表 |
-| 説明 | LLM（`analysis/coach.py`）。測定と判定はさせない |
+| 説明 | LLM（`analysis/lesson_coach.py`）。測った数字と論文から、直すところと練習メニューを書く。測定と判定はさせない |
 
 テニスから始まり、野球・オペラ・ゴルフに広げた。野球とオペラは残したまま凍結している。
 
@@ -119,6 +119,8 @@ core/          競技に依存しない計測（純numpy / GPU不要）
   skeleton.py    SMPL 24関節の定義・体節質量比
   geometry.py    幾何ユーティリティ
   kinematics.py  重心・床・関節角・捻転・手の向き・連鎖
+  anchor.py      映像で止まっている足を、3Dでも止める（表示用）
+  surface.py     体の表面（ポリゴン）を、床の上に置いて見せる（表示用）
   convert.py     他の骨格 → SMPL24（SAM 3D Body の MHR）
 domains/       競技ごとの局面・指標・判定
   base.py           ドメインの型。Tier A/B/C と連鎖の判定（全競技共通）
@@ -128,14 +130,21 @@ domains/       競技ごとの局面・指標・判定
   baseball_pitch.py 野球 投球    — 指標のみ。実映像で局面検出を確認済み（連鎖判定は240fps以上）
   baseball_swing.py 野球 打撃    — 指標のみ。接地・インパクト（手の最速で代用）
   opera_posture.py  オペラ 姿勢  — 指標のみ。声は core/audio.py
-  *_evidence.py     根拠表（ゴルフ・オペラ）。LLM に渡す唯一の文献
+  *_evidence.py     根拠表（テニスのフォア・ゴルフ・オペラ）。LLM に渡す唯一の文献
 analysis/      アプリ層。core と domains をつなぐ薄い層 + CLI
+  progress.py     前回との比較
+  lesson_coach.py レッスンのAIレポート（まとめ・直すところ・練習メニュー）
+  coach.py        1本の解析に付ける改善点（ゴルフ・オペラ）
 web/           ブラウザで見る（配信は web/devserver.py）
   clip.html      1本を見る — 元動画と3D骨格を同期表示。競技を問わない。人に見せる画面
   index.html     単体解析 — 動画を投げて結果を見る（GVHMR の Web API）
-  compare.html   二画面   — 2本の動画を見比べる（自分 vs お手本）
+  compare.html   お手本と横に並べる — 映像・3D・数字・AIレポート。描き込みもできる
+  report.html    生徒に渡すレポート — AIのまとめと練習メニュー、前回との比較。印刷できる
   session.html   多数本   — 1回の練習をまとめて見る（ばらつき・時系列）
-  skeleton.js    3D骨格の表示。compare/clip が共有
+  skeleton.js    3D骨格の表示。compare/clip/session が共有
+  surface.js     体の表面（ポリゴン）の表示
+  drawing.js     描き込み
+  coach.js       AIレポートの表示。compare/report が共有
   avatar.js      VRMへのリターゲット
 tests/         合成サーブデータによる検証
 tools/         補助スクリプト
@@ -145,11 +154,13 @@ tools/         補助スクリプト
   find_strokes.py  ラリーの動画から1人の打球を見つけ、1本ずつ切り出す（Mac 専用。pose2d.swift を使う）
   find_serves.py   長い動画からサーブ区間を見つけ、1本ずつ切り出す
   make_clip.py     clip.html 用のデータ生成（元動画も縮小して同梱）
-  make_compare.py  compare.html 用のデータ生成
+  compare_lesson.py レッスンの打球とお手本を並べるデータ生成（compare.html）
+  unslow.py        同じ絵を並べて遅くしたスロー動画を、撮ったときの速さに戻す
+  make_compare.py  サーブ2本を並べるデータ生成（compare.html。GVHMR の復元を使う）
   make_session.py  多数本をまとめて集計（ばらつき・結果との関係）
   golf_step_report.py ゴルフの復元結果を、変更の前後で同じ物差しで並べる
   lesson.py        レッスンの記録と、前回との比較レポート（report.html）
-  coach.py         計測値と根拠表から、LLM に助言を書かせる
+  coach.py         測った数字と根拠表から、LLM に文章を書かせる（AIレポート）
 ```
 
 GVHMR が非商用だった間に代替を3つ評価した。2026-12 に条件付きで商用可になったので、
@@ -179,6 +190,16 @@ python tools/videoinfo.py temp_my_serve.mp4
 # テニスのレッスン（ストローク）: 切り出し → 復元と記録 → 前回との比較。撮り方とサーブの手順は --help
 python tools/find_strokes.py rally.MOV --view side --hand right --out clips/0110
 python tools/lesson.py add --student s01 --clips clips/0110 --focus shoulder_turn_deg
+python tools/lesson.py report --student s01
+
+# お手本と横に並べる（スロー動画なら、先に tools/unslow.py）。--ref-contact は、お手本の打点の時刻（秒）
+python tools/compare_lesson.py --lesson s01/2027-01-10/tennis_forehand-side --clips clips/0110 \
+    --ref output_ref/forehand.mp4 --ref-label お手本 --ref-contact 1.30 --name forehand
+
+# AIレポートを付ける（並べたページと、生徒に渡すレポートの両方）。はじめに1回だけ、サインインする
+uv pip install -e ".[coach]"
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+python tools/coach.py --compare forehand --about "初級者"
 python tools/lesson.py report --student s01
 
 # 3D復元（Modal GPU）→ 解析。詳細は backend/README.md

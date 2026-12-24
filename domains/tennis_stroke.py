@@ -42,7 +42,7 @@ import numpy as np
 from core import Kinematics, detect_up_axis, joint_angle
 from core.skeleton import (
     FOOT_IDS, L_ANKLE, L_ELBOW, L_FOOT, L_HIP, L_KNEE, L_SHOULDER, L_WRIST, NECK, PELVIS,
-    R_ANKLE, R_ELBOW, R_FOOT, R_HIP, R_KNEE, R_SHOULDER, R_WRIST,
+    R_ANKLE, R_ELBOW, R_FOOT, R_HIP, R_KNEE, R_SHOULDER, R_WRIST, SIDED,
 )
 from domains.base import NotImplementedDomain
 
@@ -57,8 +57,11 @@ STILL_TURNED = 0.9
 ON_GROUND_M = 0.05
 #: 肩と腰を結んだ四角より、体はこれだけ外まである [m]。この内側に写る手は体に隠れている
 BODY_MARGIN_M = 0.05
-#: 振り終わり = 打点の後、手の速さがこの割合まで落ちたところ
-FINISH_SPEED = 0.3
+#: 振り抜きと振り終わりを、打点の何秒後まで見るか。切り出したクリップは、打点の 0.6 秒後で終わる
+WRAP_S = 0.55
+#: 両手首の間がこれ以内なら、反対の手をラケットに添えているとみなす [m]。持ち手から首までは 35cm ほど。
+#: 実際の7本では、添えている間は 22〜36cm、離すとすぐ 50cm を超えた
+BOTH_HANDS_M = 0.45
 
 
 def swing_turn(joints: np.ndarray) -> float:
@@ -99,6 +102,8 @@ class TennisStroke(NotImplementedDomain):
         "behind": ("contact_ahead_cm", "lean_forward_deg", "contact_apart_cm", "contact_height_cm", "elbow_at_contact_deg",
                    "hand_speed_mps"),
     }
+    #: 打点の図に線で描く距離と、その言い方。画面の横方向に測ったものだけ
+    reach = {"side": ("contact_ahead_cm", "腰から前へ"), "front": ("contact_apart_cm", "腰から横へ")}
     plot_phases = ("takeback", "contact")
     views = {"side": "横", "front": "前（ネット側）", "behind": "後ろ"}
     side_key = "racket_side"
@@ -114,10 +119,12 @@ class TennisStroke(NotImplementedDomain):
         "lean_to_ball_deg": ("打点での体の傾き", "°", 0, "打つ側へ倒れると＋"),
         "forward_swing_s": ("振り出しから打点まで", "秒", 2, ""),
         "hand_speed_mps": ("手の速さ", "m/s", 1, "腰に対して。最も速いところ"),
+        "both_hands_pct": ("両手で回した割合", "%", 0, "肩の回転のうち、反対の手をラケットに添えたまま回したぶん"),
+        "wrap_cm": ("振り抜き", "cm", 0, "打ったあと、手首が反対の肩に最も近づいた距離。大きく振り抜くと小さい"),
     }
     phase_labels = {"takeback": "引いたところ", "contact": "打点", "finish": "振り終わり"}
     evidence_needed = (
-        "横と前から撮った実際のストロークでの確認（後ろから・30fps の14本でしか見ていない）",
+        "前から撮った実際のストロークと、横からのバックハンドでの確認（横からはフォア6本だけ）",
         "同じ人が日を変えて撮ったときの、数字の揺れ",
         "ラケットの面と打点の位置（手首で代用している。issue 006）",
         "各指標の基準レンジを、本文を開いて確認した出典で",
@@ -129,10 +136,16 @@ class TennisStroke(NotImplementedDomain):
         return "R" if swing_turn(joints) * self.turn > 0 else "L"
 
     # -- 局面 --------------------------------------------------------------
+    def _yaw(self, v: np.ndarray, kin: Kinematics) -> np.ndarray:
+        """上から見た向き [deg]。振る向きに増える。"""
+        up = kin.up()
+        e1 = np.roll(np.abs(up), 1)
+        return (self.turn if kin.side == "R" else -self.turn) * np.degrees(np.unwrap(np.arctan2(v @ np.cross(up, e1), v @ e1)))
+
     def _turned(self, kin: Kinematics, at: float) -> np.ndarray:
         """肩を、打点での向きから後ろへ何度ひねっているか [deg]。打点で 0。"""
-        yaw = self._shoulder_yaw(kin.J, kin.up())
-        return (self.turn if kin.side == "R" else -self.turn) * (kin.at(yaw, at) - yaw)
+        yaw = self._yaw(kin.J[:, R_SHOULDER] - kin.J[:, L_SHOULDER], kin)
+        return kin.at(yaw, at) - yaw
 
     @staticmethod
     def _hand(kin: Kinematics) -> tuple[np.ndarray, np.ndarray]:
@@ -141,15 +154,21 @@ class TennisStroke(NotImplementedDomain):
         return r, np.gradient(r, axis=0) * kin.fps
 
     def detect_phases(self, kin: Kinematics) -> dict[str, int]:
-        """引いたところ → 打点 → 振り終わり。打点を先に決め、そこから前後に探す。"""
-        speed = np.linalg.norm(self._hand(kin)[1], axis=1)
+        """引いたところ → 打点 → 振り終わり。打点を先に決め、そこから前後に探す。
+
+        振り終わりは、手が体のまわりを最も先まで回ったところ。手の速さでは決めない。腕が前に伸びたところで
+        手はいったん遅くなるので、実際の6本のうち5本で、振り抜く途中を振り終わりにしていた。
+        """
+        r, v = self._hand(kin)
+        speed = np.linalg.norm(v, axis=1)
         contact = int(np.clip(round(kin.known.get("contact", float(speed.argmax()))), 1, kin.F - 1))
         first = max(0, contact - round(LOOK_BACK_S * kin.fps))
         turned = self._turned(kin, contact)[first:contact]
         most = turned.max()
-        slow = np.flatnonzero(speed[contact:] < FINISH_SPEED * speed[contact])
+        last = min(kin.F - 1, contact + round(WRAP_S * kin.fps))
+        around = self._yaw(r[contact:last + 1], kin)
         return {"takeback": first + int(np.flatnonzero(turned >= most - (1 - STILL_TURNED) * abs(most))[-1]),
-                "contact": contact, "finish": contact + int(slow[0]) if len(slow) else kin.F - 1}
+                "contact": contact, "finish": contact + (int(around.argmax()) or last - contact)}
 
     # -- 指標 --------------------------------------------------------------
     @staticmethod
@@ -182,6 +201,7 @@ class TennisStroke(NotImplementedDomain):
         net = 0.0 if x is None else np.sign(r[contact, x] - r[back, x])
         ball = 0.0 if x is None else np.sign(r[back:contact, x].mean())
         first = max(0, contact - round(LOOK_BACK_S * kin.fps))
+        turned = self._turned(kin, at)
         return {
             "domain": self.name,
             "racket_side": kin.side,
@@ -192,14 +212,18 @@ class TennisStroke(NotImplementedDomain):
             "contact_apart_cm": nan if x is None else float(abs(hand[x]) * 100),
             "contact_height_cm": float(kin.height(wrist) - kin.height(J[FOOT_IDS]).min()) * 100,
             "knee_min_deg": float(self._standing_knee(kin)[back:contact + 1].min()),
-            "shoulder_turn_deg": float(self._turned(kin, at)[first:contact].max()),
+            "shoulder_turn_deg": float(turned[first:contact].max()),
             "elbow_at_contact_deg": float(joint_angle(J[None, kin.idx("shoulder")], J[None, kin.idx("elbow")], wrist[None])[0]),
             "lean_forward_deg": float(lean * net),
             "lean_to_ball_deg": float(lean * ball),
             "forward_swing_s": float((at - back) / kin.fps),
             "hand_speed_mps": float(np.linalg.norm(v, axis=1)[back:contact + 2].max()),
             "swing_turn": swing_turn(kin.J),
+            **self._forehand_only(kin, turned, slice(first, back + 1), at),
         }
+
+    def _forehand_only(self, kin: Kinematics, turned: np.ndarray, pulling: slice, at: float) -> dict:
+        return {}
 
     @staticmethod
     def _standing_knee(kin: Kinematics) -> np.ndarray:
@@ -209,18 +233,22 @@ class TennisStroke(NotImplementedDomain):
         low = np.stack([kin.height(J[:, [a, f]]).min(axis=1) for *_, a, f in legs])
         return np.where(low <= low.min(axis=0) + ON_GROUND_M, angle, np.inf).min(axis=0)
 
-    @staticmethod
-    def _shoulder_yaw(J: np.ndarray, up: np.ndarray) -> np.ndarray:
-        """肩の線の向き [deg]。上から見て反時計回りに増える。"""
-        line = J[:, R_SHOULDER] - J[:, L_SHOULDER]
-        e1 = np.roll(np.abs(up), 1)
-        return np.degrees(np.unwrap(np.arctan2(line @ np.cross(up, e1), line @ e1)))
-
 
 class TennisForehand(TennisStroke):
     name = "tennis_forehand"
     label = "テニス フォアハンド（指標のみ）"
     turn = 1
+    #: 1本ずつ見るとき（お手本と並べる、AIレポート）だけ足す指標。前回との比較には入れない（`progress_metrics` と同じ理由）
+    detail_metrics = ("both_hands_pct", "wrap_cm")
+
+    def _forehand_only(self, kin: Kinematics, turned: np.ndarray, pulling: slice, at: float) -> dict:
+        """両手で引けているかと、振り抜きの大きさ。バックでは意味が変わるので、フォアだけで測る。"""
+        wrist, last = kin.J[:, kin.idx("wrist")], round(at + WRAP_S * kin.fps)
+        (r_wrist, l_wrist), (r_shoulder, l_shoulder) = SIDED["wrist"], SIDED["shoulder"]
+        gap = lambda right, left: np.linalg.norm(wrist - kin.J[:, left if kin.side == "R" else right], axis=1)
+        held = turned[pulling][gap(r_wrist, l_wrist)[pulling] <= BOTH_HANDS_M]
+        return {"both_hands_pct": float(100 * max(0.0, held.max(initial=0.0)) / max(turned[pulling].max(), 1e-6)),
+                "wrap_cm": float("nan") if last > kin.F - 1 else float(gap(r_shoulder, l_shoulder)[round(at):last + 1].min() * 100)}
 
 
 class TennisBackhand(TennisStroke):

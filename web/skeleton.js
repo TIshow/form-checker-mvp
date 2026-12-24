@@ -87,7 +87,8 @@ export function toDisplayDir(clip, v) {
  * 戻り値の `scene` にアバター等を足せるので、compare.html はそれで拡張している。
  *
  * @param host  描画先の要素。大きさはCSSで決める
- * @param clip  make_compare.py / make_clip.py が出す1クリップぶんのJSON
+ * @param clip  make_compare.py / make_clip.py が出す1クリップぶんのJSON。
+ *              `placed` が真なら、関節はもう見る座標にある（tools/compare_lesson.py）
  * @param color 関節の色（局面の色が優先される）
  */
 export function createPane(host, clip, color) {
@@ -114,16 +115,20 @@ export function createPane(host, clip, color) {
   scene.add(key);                                   // アバターの陰影用
   scene.add(new THREE.GridHelper(4, 8, 0x333a44, 0x222831));
 
-  const disp = toDisplay(clip);
+  const place = (c) => (c.placed ? c.joints : toDisplay(c));
+  let disp = place(clip);
   const J = disp[0].length;
 
   const skel = new THREE.Group();
   scene.add(skel);
-  const boneGeom = new THREE.BufferGeometry();
-  const bonePos = new Float32Array(BONES.length * 2 * 3);
-  boneGeom.setAttribute("position", new THREE.BufferAttribute(bonePos, 3));
-  skel.add(new THREE.LineSegments(boneGeom,
-    new THREE.LineBasicMaterial({ color: 0x9db2cc })));
+  // 線（LineSegments）は太さを変えられず、細かい画面では見えないので、細い円柱で描く
+  const bones = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.011, 0.011, 1, 10),
+    new THREE.MeshBasicMaterial({ color: 0x9db2cc }), BONES.length);
+  bones.frustumCulled = false;
+  skel.add(bones);
+  const [from, to, way, mid, spin, long, place4] =
+    [...Array(4).fill().map(() => new THREE.Vector3()), new THREE.Quaternion(), new THREE.Vector3(1, 1, 1), new THREE.Matrix4()];
+  const UP = new THREE.Vector3(0, 1, 0);
   const spheres = [];
   for (let j = 0; j < J; j++) {
     const s = new THREE.Mesh(new THREE.SphereGeometry(0.023, 10, 10),
@@ -135,12 +140,14 @@ export function createPane(host, clip, color) {
   function setFrame(f) {
     const fr = disp[Math.max(0, Math.min(disp.length - 1, f))];
     for (let j = 0; j < J; j++) spheres[j].position.set(...fr[j]);
-    let k = 0;
-    for (const [a, b] of BONES) {
-      bonePos[k++] = fr[a][0]; bonePos[k++] = fr[a][1]; bonePos[k++] = fr[a][2];
-      bonePos[k++] = fr[b][0]; bonePos[k++] = fr[b][1]; bonePos[k++] = fr[b][2];
-    }
-    boneGeom.attributes.position.needsUpdate = true;
+    BONES.forEach(([a, b], i) => {
+      from.fromArray(fr[a]); to.fromArray(fr[b]);
+      way.subVectors(to, from);
+      long.y = way.length() || 1e-6;
+      spin.setFromUnitVectors(UP, way.divideScalar(long.y));
+      bones.setMatrixAt(i, place4.compose(mid.addVectors(from, to).multiplyScalar(0.5), spin, long));
+    });
+    bones.instanceMatrix.needsUpdate = true;
 
     // 局面の色。1フレームだけだと再生中に見逃すので前後1フレームまで含める。
     // 局面名は競技ごとに違う（サーブ=沈み込み/打点、投球=接地/リリース）ので、
@@ -149,7 +156,7 @@ export function createPane(host, clip, color) {
     let col = color;
     if (clip.highlight) {
       for (const h of clip.highlight) if (near(f, h.frame)) { col = h.color; break; }
-    } else {
+    } else if (clip.metrics) {
       const ph = clip.metrics.phases;
       col = near(f, ph.contact) ? CONTACT_COLOR
           : near(f, ph.loading) ? LOADING_COLOR : color;
@@ -168,8 +175,10 @@ export function createPane(host, clip, color) {
   }
 
   return {
-    clip, scene, camera, controls, skel, frames: disp.length, disp,
-    setFrame, syncSize,
+    get clip() { return clip; }, get disp() { return disp; }, get frames() { return disp.length; },
+    scene, camera, controls, renderer, skel, setFrame, syncSize,
+    /** 同じ画面で、別のクリップに差し替える（WebGL の画面は、いくつも作れない） */
+    setClip: (next) => { clip = next; disp = place(next); },
     render: () => { syncSize(); controls.update(); renderer.render(scene, camera); },
     setOrbit: (on) => { controls.enabled = on; },
   };
