@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
-"""web/ を配信する開発用サーバ。開けるページの一覧 + キャッシュ無効 + Range 対応。
+"""web/ を配信するサーバ。開けるページの一覧と、アップロードの画面からの頼み（/api/）に応える。
 
     python web/devserver.py        # → http://127.0.0.1:8123 に、開けるページの一覧が出る
+
+## この Mac の中からだけ使える
+
+生徒の映像を扱うので、外からはつながらない（127.0.0.1）。ほかのサイトを開いている同じブラウザから、
+こっそり頼まれることも防ぐ（`parse_request`）。中身の仕事は `pipeline/uploads.py` にある。
 
 ## キャッシュを無効にする理由
 
@@ -26,24 +31,46 @@ import json
 import os
 import pathlib
 import re
+import sys
+import traceback
+from urllib.parse import unquote, urlsplit
 
-WEB = pathlib.Path(__file__).parent
+WEB = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(WEB.parent))
+
+from pipeline import uploads  # noqa: E402
+
 RANGE_RE = re.compile(r"bytes=(\d*)-(\d*)")
+API = re.compile(r"/api/uploads(?:/([\w-]+)(?:/(find|build|stop))?)?")
+#: 入れた動画のフォルダのうち、画面に見せてよいもの
+SHOWN = re.compile(r"/uploads/([\w-]+/(?:poster\.jpg|clips/(?:cards/)?\w+\.mp4))")
 
 
-def pages(data: pathlib.Path) -> list[dict]:
-    """いま開けるページ（index.html が並べる）。data/ に書き出されたものから作る。レッスンは、撮った日の新しいものが先。"""
+def _upload(job: dict) -> dict:
+    """入れた動画の、一覧での見せ方。"""
+    now = {"find": "打球を探しています", "build": "3Dにして解析しています"}.get(job["running"]) or ("途中で止まりました" if job["error"] else
+          {"ready": "撮り方を選ぶところです", "found": "打球を選ぶところです", "done": "打球を選び直せます"}[job["state"]])
+    who = f"生徒 {job['student']}　{job['date']}　" if "student" in job else ""
+    return {"group": "解析が済んだ動画" if job["state"] == "done" and not job["running"] else "途中の動画", "title": job["name"], "sub": who + now,
+            "href": f"upload.html?id={job['id']}", "thumb": f"uploads/{job['id']}/poster.jpg"}
+
+
+def pages(data: pathlib.Path, jobs: list[dict] = ()) -> list[dict]:
+    """いま開けるページ（index.html が並べる）。data/ に書き出されたものと、入れた動画から作る。レッスンは、撮った日の新しいものが先。"""
     def found(pattern: str) -> list[tuple[pathlib.Path, dict]]:
         files = sorted(data.glob(pattern), key=lambda p: -p.stat().st_mtime)
         return [(p, json.loads(p.read_text(encoding="utf-8"))) for p in files]
 
-    out = []
+    films = [_upload(j) for j in jobs]
+    out = [f for f in films if f["group"] == "途中の動画"]
     for p, s in sorted(found("compare/*/set.json"), key=lambda x: x[1]["date"], reverse=True):
-        out.append({"group": "お手本と並べる", "title": f"{s['title']}　{s['ref']['label']}と並べる", "href": f"compare.html?set={p.parent.name}",
+        what = f"{s['ref']['label']}と並べる" if s["ref"] else "本人の打球を並べる" if len(s["mine"]["clips"]) > 1 else "1本を見る"
+        out.append({"group": "見比べる", "title": f"{s['title']}　{what}",
+                    "href": f"compare.html?set={p.parent.name}",
                     "sub": f"生徒 {s['student']}　{s['date']}　{len(s['mine']['clips'])}本　{s['view']}から",
                     "thumb": f"data/compare/{p.parent.name}/{s['mine']['clips'][0]['id']}.jpg"})
     if (data / "mine.json").exists() and (data / "reference.json").exists():
-        out.append({"group": "お手本と並べる", "title": "テニス サーブ　2本を並べる", "href": "compare.html", "sub": "骨格とアバター。映像はなし"})
+        out.append({"group": "見比べる", "title": "テニス サーブ　2本を並べる", "href": "compare.html", "sub": "骨格とアバター。映像はなし"})
     reports = [(p.parent.name, i, r) for p, d in found("lessons/*/report.json") for i, r in enumerate(d["reports"])]
     reports.sort(key=lambda x: x[2]["after"]["date"], reverse=True)
     for student, i, r in sorted(reports, key=lambda x: bool(x[2].get("demo"))):         # 見本は後ろ
@@ -55,21 +82,83 @@ def pages(data: pathlib.Path) -> list[dict]:
         out.append({"group": "1本を詳しく見る", "title": c["label"], "href": f"clip.html{name}", "sub": c["domain_label"]})
     for _, s in found("session.json"):
         out.append({"group": "たくさん打った日のまとめ", "title": s["label"], "href": "session.html", "sub": f"サーブ {len(s['serves'])}本"})
-    return out
+    return out + [f for f in films if f not in out]
 
 
 class DevHandler(http.server.SimpleHTTPRequestHandler):
-    """一覧を作り、キャッシュを返さず、単一レンジの Range リクエストに応える。"""
+    """一覧と /api/ に応え、キャッシュを返さず、単一レンジの Range リクエストに応える。"""
+
+    def parse_request(self):
+        """この画面からの頼みだけを通す。ほかのサイトから書き込ませない（Origin）。別の名前でこのサーバを開いて読ませない（Host）。"""
+        if not super().parse_request():
+            return False
+        host, port = self.headers.get("Host", ""), self.server.server_address[1]
+        ours = host in (f"127.0.0.1:{port}", f"localhost:{port}") and self.headers.get("Origin", f"http://{host}") == f"http://{host}"
+        if not ours:
+            self.send_error(403)
+        return ours
 
     def do_GET(self):
-        if self.path != "/pages.json":
-            return super().do_GET()
-        body = json.dumps(pages(WEB / "data"), ensure_ascii=False).encode()
-        self.send_response(200)
+        if self.path == "/pages.json":
+            self._reply(lambda: pages(WEB / "data", uploads.listing()))
+        elif self.path == "/api/options":
+            self._reply(uploads.choices)
+        elif self.path.startswith("/api/"):
+            self._reply(self._asked)
+        else:
+            super().do_GET()
+
+    def do_POST(self):
+        self._reply(self._asked)
+
+    do_DELETE = do_POST
+
+    def _asked(self):
+        """/api/uploads への頼みを、pipeline/uploads.py に渡す。"""
+        m = API.fullmatch(self.path)
+        name, act = m.groups() if m else (None, None)
+        if m and self.command == "POST" and not name:
+            size = int(self.headers.get("Content-Length") or 0)
+            film = _Slice(self.rfile, size)
+            try:
+                return uploads.create(unquote(self.headers.get("X-Name", "")), film, size)
+            finally:                                # 断るときも最後まで受け取る。途中で切ると、断った理由が画面に届かない
+                while film.read(1 << 20):
+                    pass
+        if self.command == "POST" and act == "stop":
+            return uploads.stop(name)
+        if self.command == "POST" and act:
+            return uploads.start(name, act, json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 1 << 16)) or b"{}"))
+        if self.command == "DELETE" and name and not act:
+            return uploads.remove(name)
+        if self.command == "GET" and name and not act:
+            return uploads.look(name)
+        raise uploads.Missing("このページはありません")
+
+    def _reply(self, work) -> None:
+        try:
+            code, res = 200, work()
+        except SystemExit as e:                     # 使う人に伝える断り。pipeline/ は、どこでもこの形で止まる
+            code, res = 404 if isinstance(e, uploads.Missing) else 400, {"error": str(e)}
+        except ConnectionError:                     # 送っている途中で画面が閉じられた
+            return
+        except Exception as e:
+            traceback.print_exc()
+            code, res = 500, {"error": f"うまくいきませんでした（{type(e).__name__}）"}
+        body = json.dumps(res, ensure_ascii=False).encode()
+        self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def translate_path(self, path):
+        film = SHOWN.fullmatch(urlsplit(path).path)
+        return str(uploads.UPLOADS / film[1]) if film else super().translate_path(path)
+
+    def log_request(self, code="-", size="-"):
+        if int(code) >= 400:                         # 画面は1秒おきに様子を聞きに来る。残すのは、うまくいかなかったものだけ
+            super().log_request(code, size)
 
     def end_headers(self):
         self.send_header("Cache-Control", "no-store, must-revalidate")

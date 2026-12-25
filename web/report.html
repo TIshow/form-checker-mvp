@@ -34,6 +34,7 @@
   textarea { width:100%; min-height:96px; border:1px solid var(--line); border-radius:8px; padding:10px;
              font:inherit; color:inherit; resize:vertical; }
   button { font:inherit; border:1px solid var(--line); border-radius:8px; background:#fff; padding:8px 16px; cursor:pointer; }
+  header a { color:inherit; margin-right:18px; }
   button:focus-visible, textarea:focus-visible { outline:3px solid #0b7a5b55; }
   .alert { border-color:#d9a441; background:#fff8e8; }
   /* 1日に2種類以上（フォアとバックなど）記録したときの切り替え */
@@ -148,7 +149,7 @@ function render(d, store, tabs) {
   const note = r => esc([r.note, lost(r)].filter(Boolean).join("。"));
   const few = first ? d.after.n < 5 : d.rows.some(r => r.verdict === "too_few");
   const html = [`${tabs}<header><div><h1>レッスンレポート</h1><div class="meta">${esc(d.domain_label)}　生徒 ${esc(d.student)}</div></div>
-    <button id="print">印刷・PDFにする</button></header>
+    <div class="screen"><a href="./">一覧</a><button id="print">印刷・PDFにする</button></div></header>
     <p class="meta">${first ? "" : `前回 ${day(d.before.date)}（${d.before.n}本） → 今回 `}${day(d.after.date)}（${d.after.n}本）</p>`];
   if (d.demo) html.push(`<section class="alert"><b>見本です。</b>画面を確かめるためのもので、実際のレッスンの記録ではありません。</section>`);
   if (d.note) html.push(`<section class="alert">${esc(d.note)}</section>`);
