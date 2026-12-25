@@ -6,7 +6,8 @@ GitHub: [#3](https://github.com/TIshow/form-checker-mvp/issues/3)
 
 > **2026-12-25**: 下のフェーズ A と B-1 で作った窓口と試作の画面（サーブ1本・GVHMR だけ）は、コードから外した
 > （[022](022-code-cleanup.md)。git の履歴には残る）。いまの流れは `pipeline/` にあるので、アップロードの画面は、
-> それを呼ぶ形で作り直す。`web/index.html` は、いま開けるページの一覧になった。
+> それを呼ぶ形で作り直した（[023](023-upload-screen.md)）。`web/index.html` は、いま開けるページの一覧になった。
+> 残っているのは、Mac が無くても使える形（スマホから入れる・外に置く）にすること。
 
 関連: バックエンドは [002](002-modal-gvhmr-backend.md) の Modal 関数を使う / 指標は [analysis/](../../analysis/)
 

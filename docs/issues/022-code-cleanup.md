@@ -20,7 +20,8 @@ Created: 2026-12-25
 - **`tools/`** … 引数を読んで `pipeline/` などを呼ぶだけ。**`tools/` どうしは読み込み合わない**
 - **`core/` `domains/` `analysis/`** … 動画や記録のファイルに触らない計算。numpy だけで動く
 - **`backend/`** … クラウドで動く部分。クラウドへは `core/` だけを載せる
-- 手元だけのデータは `videos/` `clips/` `lessons/` `output/` `web/data/` の5つ（どれも git に入らない）
+- 手元だけのデータは `videos/` `clips/` `lessons/` `output/` `web/data/` の5つ（どれも git に入らない）。
+  同じ日に、画面から入れた動画の `uploads/` が加わった（[023](023-upload-screen.md)）
 
 ## 移したもの
 

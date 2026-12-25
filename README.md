@@ -152,6 +152,7 @@ pipeline/      動画から、記録・レポート・ページのデータま�
   side_by_side.py   お手本と横に並べるページのデータ
   camera.py         カメラが動いていないかを調べる
   video.py          動画の情報を読む・切る・縮める
+  uploads.py        アップロードの画面の裏側。上の流れを、画面から順に動かす
   files.py          データの置き場所と、JSON の書き方
 tools/         コマンド。引数を読んで pipeline/ などを呼ぶ。互いには読み込まない
   find_strokes.py   ラリーの動画から1人の打球を見つけ、1本ずつ切り出す
@@ -169,6 +170,7 @@ tools/         コマンド。引数を読んで pipeline/ などを呼ぶ。互
   golf_step_report.py ゴルフの復元結果を、変更の前後で同じ物差しで並べる
 web/           ブラウザで見る（配信は web/devserver.py）。詳細は web/README.md
   index.html     一覧 — いま開けるページ
+  upload.html    動画を解析する — 動画を入れ、本人の打球を選ぶと、比べるページとレポートができる
   compare.html   お手本と横に並べる — 映像・3D・数字・AIレポート。描き込みもできる
   report.html    生徒に渡すレポート — AIのまとめと練習メニュー、前回との比較。印刷できる
   clip.html      1本を見る — 元動画と3D骨格を同期表示。競技を問わない
@@ -181,6 +183,7 @@ docs/          設計の理由（REDESIGN.md）と、作業ごとの記録（iss
 
 ```
 videos/        元動画。解析前の確認手順は videos/README.md
+uploads/       画面から入れた動画（1本につき1フォルダ）と、切り出した打球
 clips/         切り出した1本ごとの動画
 lessons/       レッスンの記録（生徒の記号 / 日付 / 打ち方と撮る向き）。3D復元の結果もここ
 output/        レッスン以外の復元の結果（1本につき1フォルダ）
@@ -188,8 +191,7 @@ web/data/      ページが読むデータ
 web/avatar/    アバターのモデル
 ```
 
-動画からページまでの流れは `pipeline/` にあり、`tools/` のコマンドはそれを呼ぶだけ。
-アップロードの画面を作るときも、同じ関数を呼べばよい。
+動画からページまでの流れは `pipeline/` にあり、アップロードの画面も `tools/` のコマンドも、同じ関数を呼ぶだけ。
 
 GVHMR が非商用だった間に代替を3つ評価し、GEM-X・TRAM は撤去した。**いまは GVHMR と SAM 3D Body を
 両方動かし、組み合わせて使う**（2026-12-25。[issue 021](docs/issues/021-mvp-direction.md) の「復元の選び方」）。
@@ -213,9 +215,35 @@ pytest
 
 ## レッスンで使う
 
-新しい動画でも、毎回この順に流すだけ。人が決めるのは、本人の打球を選ぶことと、次回までのテーマ。
-待つのは3D復元で、打球6本なら約5分。撮り方は `python tools/find_strokes.py --help`、サーブの手順は
-`python tools/lesson.py --help`。
+```bash
+python web/devserver.py   # → http://127.0.0.1:8123/ を開いて「動画を解析する」
+```
+
+1. **動画を入れる。** だれの動画か・撮った日・撮った向きを選ぶと、打球を探す（1分の動画で30秒ほど。ここまでは Mac の中だけ）
+2. **本人の打球を選ぶ。** 見つかった打球が、並んで動く。ほかの人の打球を外し、お手本と、次回までのテーマを選ぶ
+3. **待つ。** 打球6本なら約5分。画面は閉じてよく、一覧の「途中の動画」から戻れる。Mac は開けておく
+
+できるのは、映像と3Dを並べて見るページと、生徒に渡すレポート。同じ生徒の2回目からは、前回との比較が付く。
+打球を選び直すのは、あとからでもできる（3Dが済んでいれば数秒）。
+
+- **撮り方**: スマホを固定して、1倍で、60fps。足まで入れる。打点を打球音で決めるので、音も要る（`python tools/find_strokes.py --help`）
+- **フォアとバックだけ。** サーブやほかの競技は、いまはコマンドで記録する（`python tools/lesson.py --help`）
+- **お手本**は、下のコマンドで一度並べたものが、画面でも選べるようになる
+- 選んだ打球は、3Dにするためにクラウド（Modal）へ送られる。撮る前に、本人の了解を取ること
+
+### AIレポートの準備（はじめに1回だけ）
+
+直すところと練習メニューを Claude に書かせるには、サインインが要る。済ませると、2 の画面に「AIレポート」の欄が出る。
+無くても、ほかはすべて動く。論文の裏づけが付くのは、テニスではフォアハンドだけ。
+
+```bash
+uv pip install -e ".[coach]"
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+```
+
+### 同じことを、コマンドで
+
+画面とコマンドは同じ関数を呼ぶので、結果も記録も同じ。まとめて流したいときや、新しいお手本を足すときに使う。
 
 ```bash
 # 1. ラリーの動画から、打球を1本ずつ切り出す（Mac だけ）。一覧 clips/0110/sheet.jpg ができる
@@ -224,25 +252,16 @@ python tools/find_strokes.py rally.MOV --view side --hand right --out clips/0110
 # 2. 3Dにして記録する。--drop は、一覧を見て外す番号。--focus は、次回に比べるテーマ（1つ）
 python tools/lesson.py add --student s01 --clips clips/0110 --drop 3,7 --focus shoulder_turn_deg
 
-# 3. お手本と横に並べる（スロー動画なら、先に tools/unslow.py）。--ref-contact は、お手本の打点の時刻（秒）
-python tools/compare_lesson.py --lesson s01/2027-01-10/tennis_forehand-side --clips clips/0110 \
-    --ref output/ref/forehand.mp4 --ref-label お手本 --ref-contact 1.30 --name forehand
+# 3. お手本と横に並べる（スロー動画なら、先に tools/unslow.py）。--ref-contact は、お手本の打点の時刻（秒）。
+#    --ref から後ろを付けなければ、本人の打球どうしが並ぶ
+python tools/compare_lesson.py --lesson s01/2027-01-10/tennis_forehand-side --name forehand \
+    --ref output/ref/forehand.mp4 --ref-label お手本 --ref-contact 1.30
 
-# 4. AIレポートを付ける（並べたページと、生徒に渡すレポートの両方）。論文の裏づけが付くのは、テニスではフォアハンドだけ
+# 4. AIレポートを付ける（並べたページと、生徒に渡すレポートの両方）
 python tools/coach.py --compare forehand --about "初級者"
 
-# 5. 生徒に渡すレポートを作る。2回目からは、前回との比較が付く
+# 5. 生徒に渡すレポートを作る
 python tools/lesson.py report --student s01
-
-# 見る
-python web/devserver.py   # → http://127.0.0.1:8123/ に、いま開けるページの一覧が出る
-```
-
-4 には、はじめに1回だけサインインが要る。飛ばしても、ほかはすべて動く。
-
-```bash
-uv pip install -e ".[coach]"
-ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 ```
 
 ## 1本だけ解析する（競技を問わない）

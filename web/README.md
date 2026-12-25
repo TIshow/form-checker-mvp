@@ -6,9 +6,10 @@ python web/devserver.py   # → http://127.0.0.1:8123/ に、いま開けるペ�
 
 | ページ | 見るもの | データを作るコマンド |
 |---|---|---|
-| `index.html` | 一覧。`web/data/` にあるものから、開けるページを並べる | なし（`devserver.py` がその場で調べる） |
-| `compare.html` | お手本と横に並べる | `tools/compare_lesson.py`、`tools/make_compare.py` |
-| `report.html` | 生徒に渡すレポート | `tools/lesson.py report` |
+| `index.html` | 一覧。`web/data/` と `uploads/` にあるものから、開けるページを並べる | なし（`devserver.py` がその場で調べる） |
+| `upload.html` | 動画を解析する。動画を入れ、本人の打球を選ぶと、下の2つができる（フォアとバック） | なし |
+| `compare.html` | 横に並べて見比べる。お手本とも、本人の別の打球とも | `upload.html` の画面か、`tools/compare_lesson.py`、`tools/make_compare.py` |
+| `report.html` | 生徒に渡すレポート | `upload.html` の画面か、`tools/lesson.py report` |
 | `clip.html` | 1本を見る（競技を問わない） | `tools/make_clip.py` |
 | `session.html` | たくさん打った日のまとめ | `tools/make_session.py` |
 
@@ -20,14 +21,36 @@ python web/devserver.py   # → http://127.0.0.1:8123/ に、いま開けるペ�
 `devserver.py` は `Cache-Control: no-store` を返す。標準の `http.server` だと
 ブラウザが古いファイルを掴んだままになり、「直したのに変わらない」という誤解を生むため。
 
-## `compare.html` — お手本と横に並べる
+## `upload.html` — 動画を解析する（issue 023）
+
+使い方は [README](../README.md) の「レッスンで使う」。画面は `upload.js`、時間のかかる仕事は `pipeline/uploads.py`、
+その間の取り次ぎが `devserver.py`。入れた動画は1本ごとに `uploads/<番号>/` に入り、`job.json` に、いまどこまで
+進んだかが書いてある。画面はそれを読んで描くだけなので、閉じても、開き直しても、続きから見られる。
+
+| `state` | 画面 | 次にすること |
+|---|---|---|
+| `ready` | どんな動画か（だれ・いつ・どの向き・利き手） | `find` — 打球を見つける。Mac の中だけ |
+| `found` | 本人の打球を選ぶ | `build` — 選んだ打球を3Dにして、ページとレポートを作る。クラウドを使う |
+| `done` | できたページ | 選び直す（もう一度 `build`）、消す |
+
+| 頼みごと | すること |
+|---|---|
+| `GET /api/options` | 選べる生徒・お手本・テーマ、AIレポートが使えるか |
+| `POST /api/uploads` | 動画を入れる（本文が動画そのもの。名前は `X-Name`） |
+| `GET /api/uploads/<番号>` | いまの状態と進み具合 |
+| `POST /api/uploads/<番号>/find`・`build`・`stop` | 見つける・3Dにする・止める |
+| `DELETE /api/uploads/<番号>` | 動画と、そこから記録した打球を消す |
+
+開けるのは、この Mac の中からだけ（`127.0.0.1`）。ほかのサイトから操作されないように、`Host` と `Origin` も確かめる。
+
+## `compare.html` — 横に並べて見比べる
 
 `?set=<名前>` で `web/data/compare/<名前>/` を開く。付けなければ、GVHMR で復元したサーブの組
 （`web/data/{mine,reference}.json`）を開く。操作は同じで、出せるものだけが違う。
 
 | | レッスンの打球（`?set=forehand`） | サーブ（引数なし） |
 |---|---|---|
-| 作る道具 | `tools/compare_lesson.py` | `tools/make_compare.py` |
+| 作る道具 | `upload.html` の画面か、`tools/compare_lesson.py` | `tools/make_compare.py` |
 | 復元 | GVHMR と SAM 3D Body の組み合わせ | GVHMR |
 | 映像 | あり。3Dと同じ縮尺で並ぶ | なし |
 | 3D | 体の表面と骨格 | 骨格とアバター |
@@ -36,6 +59,7 @@ python web/devserver.py   # → http://127.0.0.1:8123/ に、いま開けるペ�
 - **再生は局面で揃う。** 引いたところ・打点・振り終わりが同時に来るように、時間の長さを合わせる。
   撮影 fps や振る速さが違っても、同じ瞬間が並ぶ。「別々に動かす」で切れる
 - **見る向きは連動する。** 片方を回すと、もう片方も同じ向きになる
+- **右に並べるもの**は選べる。お手本か、本人のほかの打球。お手本なしで作ったページでは、本人の打球どうしが並ぶ
 - **描き込み**は映像にも3Dにもできる。自由な線とまっすぐな線で、色を選べる。別の1本に切り替えても残る
 - 映像と3Dは、床の下 15cm から頭上 2.25m までの同じ縮尺。体が枠から出るときは、3Dは体を追い、
   映像は動き全体が入るように枠を横へずらす
