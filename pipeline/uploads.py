@@ -163,15 +163,14 @@ def choices() -> dict:
         if "student" in job:
             students.setdefault(job["student"], {"id": job["student"], "last": job["date"], "view": job["view"], "hand": job["hand"]})
     numbers = [int(s[1:]) for s in students if re.fullmatch(r"s\d{1,6}", s)]
-    labels = domains.get(records.STROKES[0]).metric_labels
     return {"students": sorted(students.values(), key=lambda s: s["last"], reverse=True), "next": f"s{max(numbers, default=0) + 1:02d}",
-            "themes": {v: [[k, labels[k][0]] for k in _themes(v)] for v in strokes.VIEWS},
+            "themes": {v: {name: [[k, domains.get(name).metric_labels[k][0]] for k in _themes(name, v)] for name in records.strokes_from(v)} for v in strokes.VIEWS},
             "references": [{"id": k, **{f: r[f] for f in ("label", "domain", "view", "hand")}} for k, r in side_by_side.references(OUTPUT).items()],
             "ai": importlib.util.find_spec("anthropic") is not None, "max": MAX_PICKS}
 
 
-def _themes(view: str) -> list[str]:
-    return list(progress.progress_metrics(records.STROKES[0], view, reconstruction.method_name(METHOD)))
+def _themes(stroke: str, view: str) -> list[str]:
+    return list(progress.progress_metrics(stroke, view, reconstruction.method_name(METHOD)))
 
 
 def _to_find(asked: dict) -> dict:
@@ -186,11 +185,12 @@ def _to_find(asked: dict) -> dict:
 
 def _to_build(job: Job, asked: dict) -> dict:
     picks, refs, theme = sorted(set(map(int, asked["picks"]))), dict(asked.get("references") or {}), asked.get("theme") or None
-    usable = {c["no"] for c in job["strokes"] if c["clip"] and c["kind"] != "overhead"}
+    usable = {c["no"] for c in job["strokes"] if c["clip"]}
     if not picks or len(picks) > MAX_PICKS or not usable.issuperset(picks):
         raise SystemExit(f"打球を1本から{MAX_PICKS}本まで選んでください")
     known = side_by_side.references(OUTPUT)
-    if any(known.get(r, {}).get("domain") != stroke for stroke, r in refs.items()) or (theme and theme not in _themes(job["view"])):
+    themes = {k for stroke in records.strokes_from(job["view"]) for k in _themes(stroke, job["view"])}
+    if any(known.get(r, {}).get("domain") != stroke for stroke, r in refs.items()) or (theme and theme not in themes):
         raise ValueError("お手本かテーマ")
     return {"choice": {"picks": picks, "references": refs, "theme": theme, "ai": bool(asked.get("ai")), "about": str(asked.get("about") or "")[:300]}}
 

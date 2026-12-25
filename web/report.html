@@ -143,6 +143,7 @@ function render(d, store, tabs) {
   const focus = d.rows.find(r => r.focus), rest = d.rows.filter(r => !r.focus);
   document.title = `レッスンレポート ${d.student} ${d.after.date}`;
   const first = !d.before;      // 最初の1回。比べる相手がいない
+  const lone = first && d.after.n === 1;                    // 1本だけなら、平均も幅も無い
   // 手が体に隠れるなどして測れなかった本数。残りだけの平均なので、必ず見せる
   const lost = r => [[first ? "" : "前回は", r.before, d.before], [first ? "" : "今回は", r.after, d.after]]
     .filter(([, v, s]) => s && v.length < s.n).map(([who, v, s]) => `${who}${s.n}本中${s.n - v.length}本が測れませんでした`).join("、");
@@ -163,16 +164,16 @@ function render(d, store, tabs) {
   } else {
     if (focus) html.push(`<section><h2>${first ? "次回までのテーマ" : "前回決めたテーマ"}：${esc(focus.label)}</h2>
       <div class="big">${first ? "" : `<span class="was">${num(focus.before_mean, focus)}</span><span aria-hidden="true">→</span>`}<b>${num(focus.after_mean, focus)}</b><span>${esc(focus.unit)}</span></div>
-      <p class="verdict">${first ? "次回、この数字が変わったかを確かめます" : verdict(focus)}</p>${dots(focus)}<p class="meta">${note(focus)}。点は1本ずつ、縦線は平均です。</p></section>`);
+      <p class="verdict">${first ? "次回、この数字が変わったかを確かめます" : verdict(focus)}</p>${lone ? "" : dots(focus)}<p class="meta">${note(focus)}。${lone ? "" : "点は1本ずつ、縦線は平均です。"}</p></section>`);
     const box = frame(first ? [d.after] : [d.before, d.after]);
     const phases = Object.keys(d.after.poses).filter(k => first || d.before.poses[k]);
     html.push(`<section><h2>${first ? "姿勢" : "姿勢の比較"}（${esc(d.view)}から）</h2>
-      <p class="meta">${first ? "この日の普段の動きに最も近い1本です。" : `<span class="key" style="background:#b3bec8"></span>前回　<span class="key" style="background:#0b7a5b"></span>今回　それぞれ、その日の普段の動きに最も近い1本です。`}</p>
+      <p class="meta">${lone ? "この日の1本です。" : first ? "この日の普段の動きに最も近い1本です。" : `<span class="key" style="background:#b3bec8"></span>前回　<span class="key" style="background:#0b7a5b"></span>今回　それぞれ、その日の普段の動きに最も近い1本です。`}</p>
       <div class="poses" style="--n:${phases.length};--m:${phases.length === 3 ? 3 : 2}">${phases.map(k => `<figure>${pose(d.before?.poses[k], d.after.poses[k], box)}<figcaption>${esc(d.phase_labels[k] || k)}</figcaption></figure>`).join("")}</div></section>`);
-    const cells = first
+    const cells = lone ? r => [num(r.after_mean, r) + unit(r)] : first
       ? r => [num(r.after_mean, r) + unit(r), r.after.length ? `${num(Math.min(...r.after), r)}〜${num(Math.max(...r.after), r)}${unit(r)}` : "—"]
       : r => [num(r.before_mean, r) + unit(r), num(r.after_mean, r) + unit(r)];
-    html.push(`<section><h2>${focus ? "その他の数字" : first ? "今回の数字" : "数字の比較"}</h2><div class="scroll"><table><thead><tr><th>項目</th>${first ? "<th>平均</th><th>1本ずつの幅</th>" : "<th>前回</th><th>今回</th><th>判定</th>"}</tr></thead><tbody>
+    html.push(`<section><h2>${focus ? "その他の数字" : first ? "今回の数字" : "数字の比較"}</h2><div class="scroll"><table><thead><tr><th>項目</th>${lone ? "<th>今回</th>" : first ? "<th>平均</th><th>1本ずつの幅</th>" : "<th>前回</th><th>今回</th><th>判定</th>"}</tr></thead><tbody>
       ${rest.map(r => `<tr><th scope="row">${esc(r.label)}<div class="meta">${note(r)}</div></th>${cells(r).map(c => `<td class="num">${esc(c)}</td>`).join("")}${first ? "" : `<td>${verdict(r)}</td>`}</tr>`).join("")}
       </tbody></table></div></section>`);
   }

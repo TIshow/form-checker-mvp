@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import json
 
+import numpy as np
 import pytest
 
 import analysis
 import domains
 from domains import tennis_serve as fb
-from tests.synth import synth_serve
+from core import skeleton as S
+from tests.synth import T_CONTACT, T_LOAD, synth_serve
 
 
 def run(fps: float = 30.0, **kw):
@@ -40,6 +42,29 @@ def test_phases_are_ordered():
     ph = metrics["phases"]
     assert ph["loading"] < ph["contact"]
     assert 0 <= ph["com_peak"] < metrics["n_frames"]
+
+
+def test_the_contact_heard_in_the_video_is_used_as_it_is():
+    """打点の前後では、1コマで肘が10°前後動く。音で決めた時刻をコマに丸めないこと。"""
+    J, _ = synth_serve(fps=30.0)
+    at = {t: analysis.analyze(J, 30.0, known={"contact": t / 30})[0] for t in (98, 98.4, 99)}
+    assert [m["phases"]["contact"] for m in at.values()] == [98, 98, 99]
+    for k in ("contact_height_m", "elbow_at_contact_deg"):
+        assert at[98.4][k] == pytest.approx(0.6 * at[98][k] + 0.4 * at[99][k]) and at[98][k] != pytest.approx(at[99][k])
+    assert run()[0]["phases"]["contact"] == pytest.approx(T_CONTACT * 30, abs=2)        # 音が無ければ、手がいちばん高いところ
+
+
+@pytest.mark.parametrize("known", [{}, {"contact": T_CONTACT}])
+def test_bending_for_the_ball_and_jumping_afterwards_are_not_the_serve(known):
+    """球をつくために深くかがみ、打ったあとに跳ねても、沈み込みと頂点は、打つ動きの中から取ること。"""
+    J, _ = synth_serve(fps=30.0)
+    for i, d in ((30, -0.4), (190, 0.4)):
+        J[i:i + 10, :, 1] += d * np.sin(np.linspace(0, np.pi, 10))[:, None]
+    J[30:40, [S.L_KNEE, S.R_KNEE], 2] += 0.8                                            # 膝も、サーブより深く曲げる
+    was, m = (analysis.analyze(X, 30.0, known=known)[0] for X in (synth_serve(fps=30.0)[0], J))
+    assert m["phases"] == was["phases"] and m["phases"]["loading"] == pytest.approx(T_LOAD * 30, abs=8)
+    for k in ("com_rise_m", "min_knee_deg_overall"):
+        assert m[k] == pytest.approx(was[k])
 
 
 def test_com_height_is_anatomically_plausible():

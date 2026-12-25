@@ -214,6 +214,11 @@ class DevHandler(http.server.SimpleHTTPRequestHandler):
             self.send_header("Accept-Ranges", "bytes")
 
 
+class Server(http.server.ThreadingHTTPServer):
+    #: 同時に待たせておける接続の数。標準の5では、ページを開くときの一斉の読み込みを断ってしまい、写真が欠けたり、画面が出なかったりする
+    request_queue_size = 128
+
+
 class _Slice:
     """copyfile に渡す、指定バイト数だけ読める読み出し口。"""
 
@@ -236,4 +241,4 @@ class _Slice:
 if __name__ == "__main__":
     handler = functools.partial(DevHandler, directory=str(WEB))
     print("http://127.0.0.1:8123 （キャッシュ無効 / Range 対応）  Ctrl-C で停止")
-    http.server.ThreadingHTTPServer(("127.0.0.1", 8123), handler).serve_forever()
+    Server(("127.0.0.1", 8123), handler).serve_forever()

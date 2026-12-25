@@ -6,7 +6,7 @@
  * 左の枠（slots[0]）は本人の打球。右の枠は、お手本か、本人のほかの打球で、並べる相手がいないときは無い。
  * 本人の打球は番号 i を持つ。
  *
- * 時間は、局面（引いたところ・打点・振り終わり）どうしが同時に来るように合わせる。局面の間は比例、
+ * 時間は、局面（ストロークなら、引いたところ・打点・振り終わり）どうしが同時に来るように合わせる。局面の間は比例、
  * 外側は同じ秒数だけ進める。長さを合わせているので、振る速さはこの画面では比べられない。
  */
 import * as THREE from "three";
@@ -41,19 +41,21 @@ async function load(name) {
       Object.assign(this, { fps: d.fps, phases: d.phases, frames: d.joints.length, joints: d.joints, onVideo: d.on_video, points: await unpack(packed, arm.byteLength) });
     },
   });
-  const [way, words] = set.gap || [], { ref } = set, wide = Math.max(...set.mine.clips.map((c) => c.video_w));
+  const [way, words] = set.gap || [], { ref } = set, turned = [...set.mine.clips, ...(ref?.clips ?? [])].filter((c) => c.turned), wide = Math.max(...set.mine.clips.map((c) => c.video_w));
   const own = set.mine.clips.map((c, i) => clip(c, { i, wide, name: `${set.mine.label} ${c.label}` }));
-  const beside = [...(ref ? ref.clips.map((c) => clip(c, { wide: c.video_w, name: ref.label })) : []), ...own];
+  const beside = [...(ref ? ref.clips.map((c) => clip(c, { wide: c.video_w, name: ref.label })) : []), ...(own.length > 1 ? own : [])];
   return {
     ...set, heading: `${set.title}　${set.mine.label}${ref ? ` × ${ref.label}` : own.length > 1 ? "の打球を見比べる" : "の打球"}`,
     sub: `${day(set.date)}、${set.view}から撮影、${set.mine.clips.length}本`,
-    slots: [own, ...(beside.length > 1 ? [beside] : [])].map((clips) => ({ clips })),
+    slots: [own, ...(beside.length ? [beside] : [])].map((clips) => ({ clips })),
     surface: { faces: new Uint16Array(faces), arm: new Uint8Array(arm) },
     gap: way && { words, values: set.rows.find((r) => r.key === way) },
     coach: await get(base + "coach.json").catch(() => null),
     about: [`スマホ1台の動画から3Dの体を推定しています（${set.method}）。横に写る動きは映像とよく合いますが、奥行きは弱いので、ほかの向きは目安として見てください。`,
       "映像で止まっている足は、3Dでも止めています。数字は、この処理をする前の値で測っています。",
-      ...(beside.length > 1 ? [`3つの場面（${set.phases.map((p) => p.label).join("・")}）が同時に来るように、時間の長さを合わせています。だから、振る速さはこの画面では比べられません。`] : []),
+      "体の大きさも映像からの推定で、実際の身長にかかわらず 1.7m 前後になります。高さや距離は、身長の違いを除いて比べた値と考えてください。",
+      ...(turned.length ? [`${turned.map((c) => c.label).join("、")}は、反対側から撮った映像です。映像は撮ったまま、3Dは同じ向きに回して並べています。撮った側が違うと、数字にもその分のずれが混ざります。`] : []),
+      ...(beside.length ? [`${set.phases.length}つの場面（${set.phases.map((p) => p.label).join("・")}）が同時に来るように、時間の長さを合わせています。だから、振る速さはこの画面では比べられません。`] : []),
       ...(ref ? [`${ref.label}の映像は、自分で見るためのものです。ほかの人の映像なら、宣伝や有料のサービスには使えません。`] : [])],
   };
 }
@@ -64,7 +66,7 @@ function frameOf(slot, kind) {
   el.className = "pane";
   el.innerHTML = `<div class="view"></div><svg class="over" aria-hidden="true"></svg>
     <div class="tag"><i style="background:${slot.color}"></i><b></b><span>${kind}</span></div><div class="foot" hidden></div>`;
-  return { el, view: el.querySelector(".view"), over: el.querySelector(".over"), name: el.querySelector(".tag b"), foot: el.querySelector(".foot") };
+  return { el, view: el.querySelector(".view"), over: el.querySelector(".over"), name: el.querySelector(".tag b"), about: el.querySelector(".tag span"), foot: el.querySelector(".foot") };
 }
 
 /**
@@ -347,7 +349,10 @@ async function main() {
   const map = contactMap(set), numbers = numbersHtml(set, map);
   function choose() {
     for (const b of document.querySelectorAll("[data-pick]")) { pressed(b, +b.dataset.pick === mine.clip.i); b.classList.toggle("beside", +b.dataset.pick === other?.clip.i); }
-    for (const s of slots) for (const p of s.panes) p.name.textContent = s.clip.name;
+    for (const s of slots) {
+      for (const p of s.panes) p.name.textContent = s.clip.name;
+      s.video.about.textContent = s.clip.turned ? "映像（反対側から撮影）" : "映像";
+    }
     if (map) $("figure").innerHTML = map.figure(mine.clip);
     for (const [i, s] of slots.entries()) {
       document.querySelector(`[data-head="${i}"]`).textContent = s.clip.label;
@@ -397,7 +402,7 @@ async function main() {
   if (other) $("beside").innerHTML = other.clips.map((c, i) => `<option value="${i}">${esc(c.label)}</option>`).join("");
   $("beside").onchange = async () => { await put(other, other.clips[$("beside").value]); choose(); move(mine.f); };
   $("modes").innerHTML = [["both", "映像と3D"], ["video", "映像"], ["body", "3D"]].map(([k, t]) => `<button data-mode="${k}">${t}</button>`).join("");
-  $("views").innerHTML = set.viewpoints.map(([t], i) => `<button data-view="${i}">${esc(t)}${i === 0 ? "（撮影と同じ）" : ""}</button>`).join("");
+  $("views").innerHTML = set.viewpoints.map(([t], i) => `<button data-view="${i}">${esc(t)}${i ? "" : `（${set.ref?.clips[0].turned ? `${esc(set.mine.label)}の` : ""}撮影と同じ）`}</button>`).join("");
   $("phases").innerHTML = set.phases.map((p) => `<button data-key="${esc(p.key)}">${esc(p.label)}</button>`).join("");
   $("inks").innerHTML = INKS.map(([c, t], i) => `<button class="ink" data-ink="${c}" aria-label="${t}" aria-pressed="${i === 0}"><i style="background:${c}"></i></button>`).join("");
   $("numbers").innerHTML = numbers.html; $("numbers").hidden = false;

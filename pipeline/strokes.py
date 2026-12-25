@@ -10,7 +10,7 @@
 音から決める。手が毎秒8mで動くので、0.02秒ずれると打点の位置が16cm変わる。
 音は遅れて届くぶん（10mで約0.03秒）を、写っている大きさから距離を見積もって戻す。
 
-## フォア・バック・頭上の見分け
+## フォア・バック・サーブの見分け
 
 2D からの**目安**。どれを復元するかを選ぶためだけに使い、記録するときは3Dで決め直す
 （`domains/tennis_stroke.py`）。
@@ -24,13 +24,14 @@ from pathlib import Path
 
 import numpy as np
 
+import domains
 from core.audio import extract_samples
 from pipeline.files import digest, write_json
 from pipeline.people import ANKLES, IX, POSE_HZ, WRISTS, follow, read_poses
 from pipeline.video import LENS_MM, ffmpeg
 
 VIEWS = {"side": "横", "front": "前", "behind": "後ろ"}
-KINDS = {"forehand": "フォアハンド", "backhand": "バックハンド", "overhead": "頭上（サーブ・スマッシュ）"}
+KINDS = {"forehand": "フォアハンド", "backhand": "バックハンド", "overhead": "サーブかスマッシュ"}
 
 # 見つけ方の既定値。後ろから 30fps で撮ったラリー（102秒・打球28本）で決めた。
 MIN_SOUND = 0.6         # 打球音の鋭さ。背景は 0.1〜0.3、打球は 0.69〜1.4
@@ -45,6 +46,7 @@ TORSO_M = 0.5           # 肩から腰まで。距離の見積もりに使う
 # 0.5倍で撮ると距離を2倍ほどに見誤る
 FOCAL_PER_WIDTH = 0.66
 SOUND_MPS = 343.0
+RATE = 22050            # 音を1秒に何回の細かさで読むか
 
 # 復元に回せるかどうか。上の28本で、使えるものと使えないものの間にはっきり隙間があった
 MAX_JUMP = 25.0         # 胴の速さ [胴の長さ/秒]。使える打球は 11 以下、場面や人の切り替わりは 46 以上
@@ -114,8 +116,19 @@ def sound_delay(size_px: float, long_side: float) -> float:
     return FOCAL_PER_WIDTH * long_side * TORSO_M / max(size_px, 1.0) / SOUND_MPS
 
 
+def hit_near(video: Path, at: float, away: float) -> float | None:
+    """at の近くで打った時刻 [秒]。打球音で決める。away は、打った人までの距離 [m]。音が無いか、鋭い音が無ければ None。"""
+    try:
+        heard, sharp = hits(extract_samples(video, RATE), RATE)
+    except subprocess.CalledProcessError:
+        return None
+    hit = heard - away / SOUND_MPS
+    near = (np.abs(hit - at) <= NEAR_S) & (sharp >= MIN_SOUND)
+    return float(hit[near][sharp[near].argmax()]) if near.any() else None
+
+
 def kind_of(t: np.ndarray, P: np.ndarray, at: float, view: str, hand: str) -> str | None:
-    """フォア・バック・頭上の目安。決められなければ None。"""
+    """フォア・バック・頭上（サーブかスマッシュ）の目安。決められなければ None。"""
     centre, size = torso(P)
     near = np.flatnonzero(np.abs(t - at) <= 0.10)
     W = P[near][:, WRISTS]
@@ -141,8 +154,10 @@ def kind_of(t: np.ndarray, P: np.ndarray, at: float, view: str, hand: str) -> st
     return "forehand" if chest * go * right > 0 else "backhand"
 
 
-def problem(t: np.ndarray, P: np.ndarray, at: float, width: float) -> str | None:
+def problem(t: np.ndarray, P: np.ndarray, at: float, width: float, kind: str | None, view: str) -> str | None:
     """復元に回せない理由。無ければ None。"""
+    if kind == "overhead" and view not in domains.get("tennis_serve").views:
+        return "サーブは、横か後ろから撮った動画で測れる"
     m = np.flatnonzero((t >= at - 0.6) & (t <= at + 0.3))
     centre, size = torso(P)
     c, s = centre[m], np.nanmedian(size[m])
@@ -177,7 +192,7 @@ def strokes(t: np.ndarray, P: np.ndarray, sound: tuple[np.ndarray, np.ndarray], 
             taken.append(c)
     for c in taken:
         c["kind"] = kind_of(t, P, c["contact"], view, hand)
-        c["problem"] = problem(t, P, c["contact"], width)
+        c["problem"] = problem(t, P, c["contact"], width, c["kind"], view)
         # 復元した人が、ここで追っていた人と同じかを後で確かめるための目印（画面に対する割合）
         i = int(np.nanargmin(np.where(np.isfinite(centre[:, 0]), np.abs(t - c["contact"]), np.nan)))
         c["where"] = [float(centre[i, 0] / width), float(centre[i, 1] / height)]
@@ -185,12 +200,16 @@ def strokes(t: np.ndarray, P: np.ndarray, sound: tuple[np.ndarray, np.ndarray], 
 
 
 def window(t: np.ndarray, P: np.ndarray, c: dict, width: float, height: float) -> list[float]:
-    """小さく見せるときに写す正方形 [左, 上, 幅, 高さ]（画面に対する割合）。引いてから振り終わるまで、体が入るように。"""
+    """小さく見せるときに写す正方形 [左, 上, 幅, 高さ]（画面に対する割合）。引いてから振り終わるまで、体が入るように。
+
+    サーブは、伸ばした手の先のラケットまで入れる。
+    """
     centre, size = torso(P)
     m = (t >= c["start"]) & (t <= c["end"]) & np.isfinite(centre[:, 0])
     s, (x0, y0), (x1, y1) = np.nanmedian(size[m]), centre[m].min(0), centre[m].max(0)
-    side = min(max(4.6 * s, x1 - x0 + 3.4 * s), width, height)
-    left, top = np.clip([(x0 + x1 - side) / 2, (y0 + y1) / 2 - 0.45 * side], 0, [width - side, height - side])
+    tall, over = (6.0, 0.56) if c["kind"] == "overhead" else (4.6, 0.45)        # 胴の長さの何倍を写すか、そのうち胴の真ん中より上の割合
+    side = min(max(tall * s, x1 - x0 + 3.4 * s), width, height)
+    left, top = np.clip([(x0 + x1 - side) / 2, (y0 + y1) / 2 - over * side], 0, [width - side, height - side])
     return [float(v) for v in (left / width, top / height, side / width, side / height)]
 
 
@@ -256,9 +275,8 @@ def cut(video: Path, out: Path, view: str, hand: str, lens: float = LENS_MM,
         raise SystemExit(f"動画がありません: {video}")
     if out.exists() and any(out.iterdir()):
         raise SystemExit(f"{out} には既にファイルがあります。別の名前にしてください")
-    sr = 22050
     try:
-        sound = hits(extract_samples(video, sr), sr)
+        sound = hits(extract_samples(video, RATE), RATE)
     except subprocess.CalledProcessError:
         raise SystemExit("音が入っていません。打点を打球音で決めているので、音のある動画が要ります") from None
     print("人の動きを見ています（動画の長さの半分ほどかかります）…", flush=True)

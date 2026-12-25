@@ -118,7 +118,8 @@ modal run backend/reconstruct.py --video X.mp4 --start 4.8 --end 10.3
 python tools/camera_motion.py X.mp4 --start 4.8 --end 10.3
 ```
 
-カット切り替わりらしき時刻も出るので、切り出し範囲を決める目安になる。
+カット切り替わりらしき時刻も出るので、切り出し範囲を決める目安になる。お手本の動画で、カメラが選手を追って
+向きを変えているだけなら、`tools/reference.py` で止めてから使える（[issue 025](../docs/issues/025-serve-and-reference.md)）。
 
 ## 構成
 

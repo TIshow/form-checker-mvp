@@ -14,14 +14,15 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from core import skeleton as S
 from core import surface
 from pipeline import people, reconstruction, records, side_by_side, strokes, uploads
 from pipeline.files import digest, write_json
 from pipeline.video import describe, ffmpeg
-from tests.synth import filmed, skin
+from tests.synth import filmed, filmed_serve, skin
 
 FPS, SIZE = 30, (320, 180)
-FORE, BACK = "forehand", "backhand"
+FORE, BACK, SERVE = "forehand", "backhand", "serve"
 
 
 @pytest.fixture(scope="session")
@@ -40,7 +41,7 @@ def another(film: bytes, n: int) -> bytes:
 
 def cloud_result(kind: str, n: int, camera: str = "side_right", hand: str = "right") -> dict:
     """クラウドが返すもの。2つの手法の分をまとめて。"""
-    J, _ = filmed(kind=kind, camera=camera, hand=hand, fps=FPS)
+    J = filmed_serve(FPS) if kind == "overhead" else filmed(kind=kind, camera=camera, hand=hand, fps=FPS)[0]
     J = J + np.random.default_rng(n).normal(0, 0.002, J.shape)
     at = J[:, 0]
     body = {"packed": surface.pack(((skin(J) - at[:, None]) * 1e4).round()), "faces": np.zeros((4, 3), np.uint16)}
@@ -143,18 +144,29 @@ def test_the_chosen_strokes_become_pages_and_a_report(desk):
     assert not desk.sent                                                            # 選ぶまでは、どこにも送らない
     assert describe(uploads.UPLOADS / job_id / "clips/cards/01.mp4")["width"] == 240
 
-    theme = uploads.choices()["themes"]["side"][1][0]
-    job = desk.run(job_id, "build", picks=[1, 3], theme=theme)
+    themes = uploads.choices()["themes"]
+    assert set(themes["side"]) == {"tennis_forehand", "tennis_backhand", "tennis_serve"} and "tennis_serve" not in themes["front"]
+    theme = themes["side"]["tennis_forehand"][1][0]
+    job = desk.run(job_id, "build", picks=[1, 3, 5], theme=theme)
     assert job["state"] == "done" and job["error"] is None and job["result"]["notes"] == []
-    assert {s for s, _ in desk.sent} == {"01_forehand", "03_backhand"}              # 選ばなかった打球は、送らない
+    assert {s for s, _ in desk.sent} == {"01_forehand", "03_backhand", "05_overhead"}      # 選ばなかった打球は、送らない
     assert job["progress"]["stage"] == "report"
-    assert [(p["title"], p["count"], p["ref"]) for p in job["result"]["pages"]] == [("テニス フォアハンド", 1, None), ("テニス バックハンド", 1, None)]
+    assert [(p["title"], p["count"], p["ref"]) for p in job["result"]["pages"]] == [(f"テニス {t}", 1, None) for t in ("フォアハンド", "バックハンド", "サーブ")]
     assert desk.page(FORE)["ref"] is None and "ref" not in desk.page(FORE)["rows"][0]
     reports = json.loads((uploads.PAGES / "lessons/s09/report.json").read_text())["reports"]
-    assert [(r["after"]["n"], r["focus"]) for r in reports] == [(1, theme)] * 2
+    assert {r["domain_label"]: (r["after"]["n"], r["focus"]) for r in reports} == {
+        "テニス フォアハンド": (1, theme), "テニス バックハンド": (1, theme), "テニス サーブ": (1, None)}      # サーブに無い指標は、サーブのテーマにしない
     assert not (uploads.UPLOADS / job_id / "video.mov").exists()                    # 元の動画の写しは、もう要らない
     assert uploads.choices()["students"] == [{"id": "s09", "last": "2026-12-01", "view": "side", "hand": "right"}]
     assert uploads.choices()["next"] == "s10"
+
+
+def test_a_serve_is_shown_with_its_own_scenes_and_more_room_above(desk):
+    desk.whole("overhead_forehand.mov")
+    serve, fore = desk.page(SERVE), desk.page(FORE)
+    assert [p["key"] for p in serve["phases"]] == ["loading", "contact"] and [p["key"] for p in fore["phases"]] == ["takeback", "contact", "finish"]
+    assert serve["scene"]["above"] > 3 > fore["scene"]["above"] and serve["gap"] is None
+    assert desk.swings(SERVE)[0]["known"] == {"contact": 1.21}
 
 
 def test_the_page_gets_the_surface_around_the_joints(desk):
@@ -224,8 +236,8 @@ def test_another_way_of_filming_is_refused_before_anything_is_sent(desk):
     assert job["state"] == "found" and "撮り方が違う" in job["error"] and not desk.sent
 
 
-@pytest.mark.parametrize("asked", [{"picks": []}, {"picks": [4]}, {"picks": [5]}, {"picks": [99]}, {"picks": [1], "theme": "nothing"},
-                                   {"picks": [1], "references": {"tennis_forehand": "nobody"}}, {}, {"picks": "x"}])
+@pytest.mark.parametrize("asked", [{"picks": []}, {"picks": [4]}, {"picks": [99]}, {"picks": [1], "theme": "nothing"},
+                                   {"picks": [1], "theme": "contact_apart_cm"}, {"picks": [1], "references": {"tennis_forehand": "nobody"}}, {}, {"picks": "x"}])
 def test_what_cannot_be_analysed_cannot_be_asked_for(desk, asked):
     job_id = desk.put("forehand_forehand_backhand_lost_overhead.mov")
     with pytest.raises(SystemExit, match="ここからは始められません"):                      # まだ打球を探していない
@@ -270,11 +282,28 @@ def test_a_reference_shown_once_can_be_chosen_again(desk, film):
         uploads.start(job["id"], "build", {"picks": [2], "references": {"tennis_backhand": ref}})
 
 
-@pytest.mark.parametrize("about, why", [({"camera": "side_left"}, "打つ向きが逆"), ({"hand": "left"}, "打つ手")])
-def test_a_reference_that_faces_the_other_way_is_left_out_with_a_note(desk, film, about, why):
-    ref = _reference(desk, film, "pro", **about)
+def test_a_reference_filmed_from_the_other_side_is_turned_to_face_the_same_way(desk, film):
+    """3Dだけを回し、映像は撮ったまま出すこと。鏡には映さない（打つ手が変わってしまう）。"""
+    ref = _reference(desk, film, "pro", camera="side_left")
     job = desk.whole("forehand.mov", references={"tennis_forehand": ref})
-    assert job["state"] == "done" and why in job["result"]["notes"][0] and desk.page(FORE)["ref"] is None
+    page, folder = desk.page(FORE), uploads.PAGES / "compare/s09-20261201-forehand-side"
+    assert job["result"]["notes"] == [] and page["ref"]["clips"][0]["turned"] and "turned" not in page["mine"]["clips"][0]
+    mine, pro = (json.loads((folder / f"{name}.json").read_text()) for name in ("mine_1", "ref"))
+    c = mine["phases"]["contact"]
+    J, K = (np.array(x["joints"])[c] for x in (mine, pro))
+    np.testing.assert_allclose(K, J, atol=0.05)                                       # 同じ動きなので、回せば重なる
+    x = [np.array(d["on_video"])[c][[S.R_WRIST, S.PELVIS], 0] for d in (mine, pro)]
+    assert x[0][0] > x[0][1] and x[1][0] < x[1][1]                                    # 映像の中では、逆を向いたまま
+    n = (folder / "arm.bin").stat().st_size
+    V = surface.unpack(np.frombuffer(zlib.decompress((folder / "ref.bin").read_bytes()), np.uint8).reshape(2, -1, 3, n)) / 1e4
+    middle = V[c].reshape(-1, 32, 3).mean(1)
+    np.testing.assert_allclose(middle, [(K[a] + K[b]) / 2 for a, b in surface.BONES], atol=0.03)
+
+
+def test_a_reference_with_the_other_hand_is_left_out_with_a_note(desk, film):
+    ref = _reference(desk, film, "pro", hand="left")
+    job = desk.whole("forehand.mov", references={"tennis_forehand": ref})
+    assert job["state"] == "done" and "打つ手" in job["result"]["notes"][0] and desk.page(FORE)["ref"] is None
 
 
 # -- AIレポート -------------------------------------------------------------------

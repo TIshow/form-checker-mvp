@@ -9,11 +9,12 @@
 import { day, esc } from "./coach.js";
 
 const $ = (id) => document.getElementById(id), app = $("app");
-const KIND = { forehand: "フォア", backhand: "バック", overhead: "頭上" };
+const KIND = { forehand: "フォア", backhand: "バック", overhead: "サーブ" };
+const STROKE = { forehand: "tennis_forehand", backhand: "tennis_backhand", overhead: "tennis_serve" };
 const VIEW = { side: "横", front: "前", behind: "後ろ" };
 const TYPES = /\.(mov|mp4|m4v)$/i;
 const PART = { sam3d: "体の形", gvhmr: "姿勢" };             // 1本を、この順に2回復元する
-const DOLLARS = 0.07;                                       // 1本あたり（README の実測）
+const DOLLARS = (c) => (c.kind === "overhead" ? 0.1 : 0.07);   // 1本あたり（README の実測）。サーブは、構えから切り出すので長い
 const ENOUGH = 5;                                           // 「変わったか」を判定するのに要る本数
 const NEW = "+";                                            // 「新しい生徒」。記号には使えない字
 
@@ -36,7 +37,7 @@ const minutes = (s) => (s < 60 ? `${Math.round(s)}秒` : `${Math.floor(s / 60)}�
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const film = (path) => `uploads/${job.id}/${path}`;
 const card = (c) => `<video src="${film(`clips/cards/${String(c.no).padStart(2, "0")}.mp4`)}" muted loop playsinline ${matchMedia("(prefers-reduced-motion:reduce)").matches ? "" : "autoplay"}></video>`;
-const usable = () => job.strokes.filter((c) => c.clip && c.kind !== "overhead");
+const usable = () => job.strokes.filter((c) => c.clip);
 const say = (text) => { $("notice").innerHTML = text ? `<div class="warn">${esc(text)}</div>` : ""; if (text) $("notice").scrollIntoView({ block: "nearest" }); };
 
 async function api(path, how) {
@@ -57,11 +58,11 @@ async function begin(step, asked) {
 const first = {
   html: () => `<div class="first">
     <section class="block" id="drop">${ICON.film}<h2 tabindex="-1">ここに動画を入れる</h2>
-      <p class="mute">ラリーの動画をそのまま入れられます（MOV・MP4）</p>
+      <p class="mute">ラリーやサーブ練習の動画を、そのまま入れられます（MOV・MP4）</p>
       <button class="main" id="open">動画を選ぶ</button><input type="file" id="file" accept=".mov,.mp4,.m4v,video/mp4,video/quicktime" hidden>
       <p class="small mute">iPhone で撮った動画は、AirDrop で Mac に送ってから入れてください</p></section>
     <section class="block"><h3>うまく測れる撮り方</h3><ul class="tips">
-      <li>${ICON.stand}<span><b>三脚で固定して、横か前から</b><span class="small mute">後ろからだと、打点の位置と肘は測れません</span></span></li>
+      <li>${ICON.stand}<span><b>三脚で固定して、横から</b><span class="small mute">フォアとバックは前から、サーブは後ろからでも測れます</span></span></li>
       <li>${ICON.body}<span><b>本人を一番大きく、足まで入れる</b><span class="small mute">一番大きく写っている人を追いかけます</span></span></li>
       <li>${ICON.lens}<span><b>レンズは1倍、60fps</b><span class="small mute">0.5倍の広角だと、体の大きさを見誤ります</span></span></li>
       <li>${ICON.sound}<span><b>音を消さない</b><span class="small mute">打った瞬間を、打球の音で決めています</span></span></li></ul></section></div>`,
@@ -130,7 +131,7 @@ const form = {
           <div class="row" id="fresh"><label>記号　<input type="text" name="fresh" value="${esc(fresh && job.student || options.next)}" pattern="[A-Za-z0-9_\\-]{1,40}" size="8" required></label><p class="small mute">本名は使わず、記号で残します。だれがどの記号かは、手元に控えておいてください。</p></div></fieldset>
         <fieldset><legend>撮った日</legend><input type="date" name="date" value="${job.date ?? then ?? info.taken ?? today}" max="${today}" required aria-label="撮った日">
           <span class="small mute">　${job.date ? "" : then ? "前に記録した日です" : info.taken ? "動画に書いてあった日です" : "動画に日付が無かったので、今日にしてあります"}</span></fieldset>
-        <fieldset><legend>どこから撮ったか</legend><div class="views">${view("side", "横から", "打点が、体のどれだけ前かを測れます")}${view("front", "前から（ネット側）", "打点が、体からどれだけ離れているかを測れます")}${view("behind", "後ろから", "膝と肩の回り方だけ。打点は測れません")}</div></fieldset>
+        <fieldset><legend>どこから撮ったか</legend><div class="views">${view("side", "横から", "打点が、体のどれだけ前かを測れます。サーブは、胸が見える側から")}${view("front", "前から（ネット側）", "打点が、体からどれだけ離れているかを測れます。サーブは測れません")}${view("behind", "後ろから", "フォアとバックは、膝と肩の回り方だけ。サーブは、打点も測れます")}</div></fieldset>
         <fieldset><legend>利き手</legend><div class="chips">${chip("hand", "right", "右", was?.hand !== "left")}${chip("hand", "left", "左", was?.hand === "left")}</div></fieldset>
         <details ${job.lens === 48 || job.error ? "open" : ""}><summary>細かい設定</summary><div class="chips" role="group" aria-label="レンズ">${chip("lens", 24, "1倍のレンズ", job.lens !== 48)}${chip("lens", 48, "2倍のレンズ", job.lens === 48)}</div>
           <label class="row"><input type="checkbox" name="keen" ${job.keen ? "checked" : ""}>感度を上げて探す（打球が見つからないとき。ほかの動きも混ざりやすくなります）</label></details>
@@ -166,21 +167,33 @@ const form = {
 function firstPicks() {
   if (job.choice) return new Set(job.choice.picks);
   const out = [];
-  for (const kind of ["forehand", "backhand", null]) {
+  for (const kind of [...Object.keys(KIND), null]) {
     const all = usable().filter((c) => c.kind === kind), n = Math.min(all.length, 10, options.max - out.length);
     for (let i = 0; i < n; i++) out.push(all[n > 1 ? Math.round(i * (all.length - 1) / (n - 1)) : 0].no);
   }
   return new Set(out);
 }
 
+/** 次回までのテーマの選択肢。選んだ打ち方で測れるものだけを出す。項目が同じ打ち方（フォアとバック）は、まとめる */
+function themeOptions(kinds, chosen) {
+  const groups = new Map();
+  for (const k of kinds.length ? kinds : ["forehand"]) {
+    const list = JSON.stringify(options.themes[job.view][STROKE[k]]);
+    groups.set(list, [...(groups.get(list) ?? []), KIND[k]]);
+  }
+  return '<option value="">決めない</option>' + [...groups].map(([list, names]) => {
+    const items = JSON.parse(list).map(([k, t]) => `<option value="${k}" ${k === chosen ? "selected" : ""}>${esc(t)}</option>`).join("");
+    return groups.size > 1 ? `<optgroup label="${names.join("・")}">${items}</optgroup>` : items;
+  }).join("");
+}
+
 const choose = {
   html() {
     picks = firstPicks(); only = null;
     const all = usable(), kinds = Object.keys(KIND).filter((k) => all.some((c) => c.kind === k));
-    const lost = job.strokes.filter((c) => !all.includes(c)).map((c) => `<li><b>${clock(c.contact)}</b>${esc(c.problem ?? "サーブかスマッシュ。この画面では、まだ測れません")}</li>`);
-    const themes = options.themes[job.view];
+    const lost = job.strokes.filter((c) => !all.includes(c)).map((c) => `<li><b>${clock(c.contact)}</b>${esc(c.problem)}</li>`);
     return `<section class="block"><h2 tabindex="-1">本人の打球を選ぶ</h2>
-        <p class="mute">${all.length ? `${minutes(job.info.seconds)}の動画から、${all.length}本見つかりました。ほかの人の打球や、打っていない動きが混ざっていたら外してください。` : "解析に使える打球がありませんでした。"}</p>
+        <p class="mute">${all.length ? `${minutes(job.info.seconds)}の動画から、${all.length}本見つかりました。ほかの人の打球や、打っていない動きが混ざっていたら外してください。${kinds.includes("overhead") ? "スマッシュもサーブと数えているので、外してください。" : ""}` : "解析に使える打球がありませんでした。"}</p>
         <div class="row"><div class="seg" role="group" aria-label="打ち方で絞る" ${kinds.length > 1 ? "" : "hidden"}>${[["", `すべて ${all.length}`], ...kinds.map((k) => [k, `${KIND[k]} ${all.filter((c) => c.kind === k).length}`])].map(([k, t]) => `<button data-only="${k}" aria-pressed="${!k}">${t}</button>`).join("")}</div>
           <button class="plain" data-do="all">全部選ぶ</button><button class="plain" data-do="none">全部はずす</button>
           <span class="push small mute">生徒 ${esc(job.student)}・${day(job.date)}・${VIEW[job.view]}から・${job.hand === "left" ? "左" : "右"}利き　${job.state === "done" ? '<button class="plain small" data-do="back">結果に戻る</button>' : '<button class="plain small" data-do="form">直す</button>'}</span></div>
@@ -189,12 +202,12 @@ const choose = {
         ${lost.length ? `<details><summary>使えなかった打球 ${lost.length}本</summary><ul class="lost">${lost.join("")}</ul></details>` : ""}
         <p class="small mute" ${job.state === "done" ? "hidden" : ""}>${job.keen ? "感度を上げて探した結果です。" : '足りない打球があるときは、<button class="plain small" data-do="keen">感度を上げて探し直す</button>'}</p></section>
       <section class="block"><form id="form"><div class="sets">
-        ${["forehand", "backhand"].map((k) => {
-          const refs = options.references.filter((r) => r.domain === `tennis_${k}` && r.view === job.view && r.hand === (job.hand === "left" ? "L" : "R"));
-          const on = job.choice ? job.choice.references[`tennis_${k}`] ?? "" : refs[0]?.id;
-          return refs.length ? `<fieldset data-for="${k}"><legend>${KIND[k]}のお手本</legend><div class="chips">${[...refs.map((r) => [r.id, r.label]), ["", "並べない"]].map(([id, t]) => `<label class="chip"><input type="radio" name="tennis_${k}" value="${esc(id)}" ${id === on ? "checked" : ""}><span>${esc(t)}</span></label>`).join("")}</div></fieldset>` : "";
+        ${Object.keys(KIND).map((k) => {
+          const refs = options.references.filter((r) => r.domain === STROKE[k] && r.view === job.view && r.hand === (job.hand === "left" ? "L" : "R"));
+          const on = job.choice ? job.choice.references[STROKE[k]] ?? "" : refs[0]?.id;
+          return refs.length ? `<fieldset data-for="${k}"><legend>${KIND[k]}のお手本</legend><div class="chips">${[...refs.map((r) => [r.id, r.label]), ["", "並べない"]].map(([id, t]) => `<label class="chip"><input type="radio" name="${STROKE[k]}" value="${esc(id)}" ${id === on ? "checked" : ""}><span>${esc(t)}</span></label>`).join("")}</div></fieldset>` : "";
         }).join("")}
-        <fieldset><legend>次回までのテーマ（任意）</legend><select name="theme"><option value="">決めない</option>${themes.map(([k, t]) => `<option value="${k}" ${job.choice?.theme === k ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
+        <fieldset><legend>次回までのテーマ（任意）</legend><select name="theme"></select>
           <p class="small mute">次に撮ったとき、これが変わったかどうかを一番に見ます</p></fieldset>
         ${options.ai ? `<fieldset><legend>AIレポート</legend><label class="row"><input type="checkbox" name="ai" ${job.choice && !job.choice.ai ? "" : "checked"}>直すところと練習メニューを書いてもらう</label>
           <textarea name="about" maxlength="300" placeholder="コーチから伝えておくこと（例：初級者。低い球が苦手）。名前は書かないでください" aria-label="コーチから伝えておくこと">${esc(job.choice?.about)}</textarea></fieldset>` : ""}</div></form></section>
@@ -202,25 +215,31 @@ const choose = {
         <button class="main push" id="build">3Dにして解析する</button></div>`;
   },
   ready() {
+    this.themed = null;
     this.tidy();
     $("build").onclick = () => {
       const f = $("form"), references = {};
-      for (const k of ["tennis_forehand", "tennis_backhand"]) if (f[k]?.value) references[k] = f[k].value;
+      for (const k of Object.values(STROKE)) if (f[k]?.value) references[k] = f[k].value;
       begin("build", { picks: [...picks], references, theme: f.theme.value, ai: !!f.ai?.checked, about: f.about?.value });
     };
   },
   /** 選んでいるものを画面に出す。動画が最初に戻らないよう、作り直さずに印だけ変える */
   tidy() {
-    const n = picks.size, kind = (k) => usable().filter((c) => c.kind === k && picks.has(c.no)).length, few = ["forehand", "backhand"].filter((k) => kind(k) && kind(k) < ENOUGH);
+    const n = picks.size, kind = (k) => usable().filter((c) => c.kind === k && picks.has(c.no)).length;
+    const kinds = Object.keys(KIND).filter(kind), few = kinds.filter((k) => kind(k) < ENOUGH), theme = $("form").theme;
+    if (String(kinds) !== this.themed) {                    // 打ち方の組が変わったときだけ。選んであるテーマは、残っていれば動かさない
+      theme.innerHTML = themeOptions(kinds, this.themed === null ? job.choice?.theme : theme.value);
+      this.themed = String(kinds);
+    }
     for (const b of document.querySelectorAll(".pick")) b.setAttribute("aria-pressed", String(picks.has(+b.dataset.no)));
     for (const s of document.querySelectorAll(".stroke")) s.hidden = !!only && s.dataset.kind !== only;
     for (const b of document.querySelectorAll("[data-only]")) b.setAttribute("aria-pressed", String((only ?? "") === b.dataset.only));
     for (const f of document.querySelectorAll("[data-for]")) f.hidden = !kind(f.dataset.for);
     $("count").textContent = n ? `${n}本を選択中` : "打球を選んでください";
     $("kinds").textContent = n > options.max ? `一度に解析できるのは${options.max}本までです` : few.length ? `${few.map((k) => KIND[k]).join("と")}は、${ENOUGH}本以上あると、次回「変わったか」を判定できます` : "";
-    const left = toMake(picks).length;
-    $("cost").innerHTML = !n ? "" : left ? `約${expected(picks) / 60}分・約${(left * DOLLARS).toFixed(1)}ドル<br>選んだ打球だけを、クラウド（Modal）に送ります` : "3Dは済んでいるので、すぐに終わります";
-    $("build").textContent = n && !left ? "作り直す" : "3Dにして解析する";
+    const left = toMake(picks);
+    $("cost").innerHTML = !n ? "" : left.length ? `約${expected(picks) / 60}分・約${left.reduce((a, c) => a + DOLLARS(c), 0).toFixed(1)}ドル<br>選んだ打球だけを、クラウド（Modal）に送ります` : "3Dは済んでいるので、すぐに終わります";
+    $("build").textContent = n && !left.length ? "作り直す" : "3Dにして解析する";
     $("build").disabled = !n || n > options.max;
   },
 };
@@ -236,9 +255,13 @@ function zoom(no) {
 
 // ---- 待っている間 ----------------------------------------------------------------
 /** 選んだ打球のうち、まだ3Dにしていないもの */
-const toMake = (list) => [...list].filter((no) => !job.made.includes(no));
+const toMake = (list) => job.strokes.filter((c) => new Set(list).has(c.no) && !job.made.includes(c.no));
 /** ふつうにかかる秒数。打球を探すのは動画の長さしだい、3Dは10本ずつ同時に進む（README の実測） */
-const expected = (list) => (!list ? 10 + job.info.seconds * 0.4 : !toMake(list).length ? 10 + 3 * [...list].length : toMake(list).length > 10 ? 480 : 300);
+function expected(list) {
+  if (!list) return 10 + job.info.seconds * 0.4;
+  const left = toMake(list);
+  return !left.length ? 10 + 3 * [...list].length : left.length > 10 ? 480 : left.some((c) => c.kind === "overhead") ? 360 : 300;
+}
 
 const busy = {
   html() {

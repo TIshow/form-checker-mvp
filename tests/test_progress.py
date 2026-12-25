@@ -401,6 +401,20 @@ def test_a_serve_is_recorded_with_its_video_like_a_stroke(tmp_path, monkeypatch)
     assert ses["lens_mm"] == 24 and records.made_from(mark_of(videos[1]), tmp_path / "store") == [("s01", "2026-12-24")]
 
 
+@pytest.mark.parametrize("name, shot, heard", [("s3_joints.npy", 30.0, 3.41), ("gv_joints.npy", 30.0, 3.41), ("s3_joints.npy", 240.0, None)])
+def test_the_hit_sound_decides_the_contact_of_a_single_serve(tmp_path, monkeypatch, name, shot, heard):
+    """音が届くまでの距離は、カメラから見た位置で測る。スロー撮影の動画では、音もゆっくりなので使わない。"""
+    asked, joints = [], tmp_path / name
+    J = synth_serve(fps=30)[0]
+    np.save(joints, J)
+    np.save(joints if name[:2] == "s3" else tmp_path / "gv_cam_joints.npy", J - J[:, :1] + [0, 3, 4])
+    monkeypatch.setattr(records, "video_info", lambda p: {"fps": 30.0})
+    monkeypatch.setattr(records, "hit_near", lambda video, at, away: asked.append((at, away)) or 3.41)
+    got = records._heard(tmp_path / "serve.mp4", joints, shot, "tennis_serve")
+    assert got == (heard and {"contact": heard})
+    assert asked == ([(pytest.approx(3.43, abs=0.05), pytest.approx(5))] if heard else [])
+
+
 def test_a_recut_video_with_the_same_name_is_not_mistaken_for_the_old_one(cloud):
     cloud.run(cloud.videos)
     cloud.videos[0].write_bytes(b"y" * 9)

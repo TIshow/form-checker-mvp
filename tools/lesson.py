@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 r"""レッスンの記録と、前回との比較レポート（issue 021 段階 4）。
 
-## ストローク（ラリーの動画から）
+## フォア・バック・サーブ（ラリーや、サーブ練習の動画から）
 
     # 1. ラリーから本人の打球を切り出す。一覧（sheet.jpg）を見て、違うものの番号を控える
     python tools/find_strokes.py rally.MOV --view side --hand right --out clips/0110
 
-    # 2. 記録する。フォアとバックには自動で分かれる
+    # 2. 記録する。フォア・バック・サーブには自動で分かれる
     python tools/lesson.py add --student s01 --clips clips/0110 --drop 3,7 --focus shoulder_turn_deg
 
     # 3. レポートを作る。1回目はその日の数字、2回目からは前回との比較になる
     python tools/lesson.py report --student s01 --comment "肩をもう少し回す"
     # → http://127.0.0.1:8123/report.html?student=s01
 
-## サーブとほかの競技（1本ずつ切った動画から）
+## 音の無いサーブと、ほかの競技（1本ずつ切った動画から）
 
     python tools/find_serves.py lesson.MOV --expect 10 --extract clips --sheet clips/sheet.png
     python tools/lesson.py add --student s01 --view side --fps 60 \

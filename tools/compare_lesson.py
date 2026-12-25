@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 r"""レッスンで記録した打球を横に並べて見るページのデータを作る。相手は、お手本の1本か、本人のほかの打球。
 
-    # 1. お手本がスロー加工の動画なら、撮ったときの速さに戻す（違えば何もせずに止まる）
-    python tools/unslow.py slow.mp4 output/alcaraz/forehand.mp4
+    # 1. お手本がスローか、カメラが選手を追っている動画なら、先に直す。下の --ref-contact と --ref-lens に入れる値が出る
+    python tools/reference.py slow.mp4 output/alcaraz/forehand.mp4 --contact 5.2
 
     # 2. 並べる。お手本の復元がまだなら、ここで行う（数分）。--ref を付けなければ、本人の打球どうしを並べる
     python tools/compare_lesson.py --lesson s01/2026-12-03/tennis_forehand-side \
@@ -17,7 +17,8 @@ r"""レッスンで記録した打球を横に並べて見るページのデー�
 ## お手本の数字の扱い
 
 - お手本は1本だけ。その選手の平均でも、正解でもない
-- スロー加工の動画は、撮ったときのフレームレートが分からない（推定している）。秒と速さは並べない
+- 1秒に何枚撮った映像かは、こちらで推定している。秒と速さは並べない
+- 横からの映像は、反対側から撮ったものでもよい。3Dだけを、本人と同じ向きに回して並べる
 - お手本の映像は、自分で見るためのもの。生徒に渡すレポート（`web/report.html`）には入れない
 """
 from __future__ import annotations

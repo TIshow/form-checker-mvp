@@ -32,7 +32,7 @@ docは消さない。完了後の価値は手順ではなく「なぜそうし�
 | [005](005-avatar-retargeting.md) | 自分のサーブをアバター（VRM）で再生する | [#5](https://github.com/TIshow/form-checker-mvp/issues/5) | ✅ Done |
 | [006](006-racket-tracking.md) | ラケットを追跡する | [#6](https://github.com/TIshow/form-checker-mvp/issues/6) | Open |
 | [007](007-motion-transfer-comparison.md) | 同じ体に揃えて比較する（お手本の動きを自分の体で） | [#7](https://github.com/TIshow/form-checker-mvp/issues/7) | Open |
-| [008](008-moving-camera-slam.md) | カメラが動く素材で世界座標が壊れる（跳躍が再現されない） | — | Open（優先度低） |
+| [008](008-moving-camera-slam.md) | カメラが動く素材で世界座標が壊れる（跳躍が再現されない） | — | Open（カメラごと移動する素材だけ。向きの変化は 025 で解決） |
 | [009](009-licensing-for-productization.md) | 製品化のライセンス制約（GVHMR は条件付きで可。残りは SMPL と YOLOv8） | — | Open |
 | [010](010-outcome-measurement.md) | 結果を測る（ボール速度・コース・ポイント） | — | Open |
 | [011](011-commercial-architecture.md) | 商用化に向けた構成の転換（三脚前提・蒸留・結果計測） | — | Open |
@@ -49,3 +49,4 @@ docは消さない。完了後の価値は手順ではなく「なぜそうし�
 | [022](022-code-cleanup.md) | コードの整理: 動画からページまでの流れを1か所に集め、使わないものを外す | — | ✅ Done |
 | [023](023-upload-screen.md) | アップロードの画面: 動画を入れて本人の打球を選ぶと、比べるページとレポートができる | — | ✅ Done |
 | [024](024-one-format.md) | 形を1つに揃える: 前の形の結果・ページ・道具を片づけ、これからは1つの形で貯める | — | ✅ Done |
+| [025](025-serve-and-reference.md) | サーブを、いまの形で見られるようにする: お手本の動画の、速さとカメラの動きも直す | — | ✅ Done |

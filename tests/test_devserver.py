@@ -1,9 +1,9 @@
 """画面のサーバ: 開けるページが並ぶこと。アップロードの画面からの頼みに応え、ほかからの頼みは断ること。"""
 import functools
 import http.client
-import http.server
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from urllib.parse import quote
 
@@ -11,7 +11,7 @@ import pytest
 
 from pipeline import uploads
 from pipeline.video import ffmpeg
-from web.devserver import DevHandler, pages
+from web.devserver import DevHandler, Server, pages
 
 
 def _put(path, obj):
@@ -61,7 +61,7 @@ def ask(monkeypatch, tmp_path):
         monkeypatch.setattr(uploads, name, tmp_path / name.lower())
     monkeypatch.setattr(DevHandler, "log_message", lambda *a: None)
     (tmp_path / "web").mkdir()                                    # 入れた動画は、配るフォルダの外にある
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(DevHandler, directory=str(tmp_path / "web")))
+    server = Server(("127.0.0.1", 0), functools.partial(DevHandler, directory=str(tmp_path / "web")))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     port = server.server_address[1]
 
@@ -82,6 +82,13 @@ def film(tmp_path_factory):
     out = tmp_path_factory.mktemp("film") / "film.mp4"
     ffmpeg("-f", "lavfi", "-i", "testsrc=size=320x180:rate=30:duration=1", "-pix_fmt", "yuv420p", str(out))
     return out.read_bytes()
+
+
+def test_no_file_is_refused_when_a_page_asks_for_many_at_once(ask):
+    """ページを開くと、写真やプログラムを一斉に取りに来る。標準の設定では、一部が断られて欠けていた。"""
+    with ThreadPoolExecutor(60) as pool:
+        got = list(pool.map(lambda _: ask("GET", "/api/uploads/none")[0], range(120)))
+    assert got == [404] * 120
 
 
 def test_a_video_can_be_sent_seen_and_removed(ask, film):

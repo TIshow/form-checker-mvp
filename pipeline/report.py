@@ -40,8 +40,8 @@ def lesson_material(folder: str, name: str | None, about: str, store: Path = LES
     past = previous(ses["student"], ses["date"], ses["domain"], ses["view"], store)
     evidence, papers = domains.evidence(ses["domain"])
     ref = pair and pair["ref"]
-    m = lesson_coach.Material(ses, rows, evidence, papers, ref and ref["label"],
-                              progress.compare(past, ses) if past else None, about)
+    m = lesson_coach.Material(ses, rows, evidence, papers, about=about, change=progress.compare(past, ses) if past else None,
+                              ref_label=ref and ref["label"], ref_turned=bool(ref) and any(c.get("turned") for c in ref["clips"]))
     return m, [where, *([pages / "compare" / name] if name else [])]
 
 

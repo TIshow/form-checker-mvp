@@ -80,6 +80,7 @@ class Material:
     evidence: list[dict]
     papers: dict = field(default_factory=dict)
     ref_label: str | None = None        # お手本の名前
+    ref_turned: bool = False            # お手本が、反対側から撮った映像か
     change: dict | None = None          # 前回があるときの progress.compare()
     about: str = ""                     # コーチが書き添えたこと（例: 初級者。低い球が苦手）
 
@@ -152,8 +153,10 @@ def prompt(m: Material) -> str:
         ("根拠表", _evidence(m.evidence) or ["まだ無い。evidence はすべて none にする"]),
         ("測り方の限界", [
             f"- スマホ1台の動画から、3Dの姿勢を推定した値（{s['method']}、{s['fps']}fps）。撮った向きに横へ動くものは確かで、奥行きは弱い",
-            "- 測っていないもの: 握り、ラケットの面、球の高さと速さ、打った球が入ったか、足の向き、回り始める順番やタイミング",
-            *([f"- {m.ref_label} は1本だけの値。その選手の平均でも、正解でもない。時間と速さは比べていない"] if m.ref_label else [])]),
+            "- 体の大きさも推定で、実際の身長にかかわらず 1.7m 前後になる。高さや距離の違いに、身長の違いは入っていない",
+            "- 測っていないもの: 握り、ラケットの面、球の高さと速さ、トスの位置、打った球が入ったか、足の向き、回り始める順番やタイミング",
+            *([f"- {m.ref_label} は1本だけの値。その選手の平均でも、正解でもない。時間と速さは比べていない"] if m.ref_label else []),
+            *([f"- {m.ref_label} は反対側から撮った映像なので、数字にその分のずれが混ざる。小さな違いは書かない"] if m.ref_turned else [])]),
         ("see に使える場面", [phases]),
     ]
     return "\n\n".join(f"## {title}\n" + "\n".join(lines) for title, lines in parts)

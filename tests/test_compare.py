@@ -1,23 +1,23 @@
-"""お手本と横に並べるページ: 足と床、左右、切り出す枠、スロー動画の戻し方。"""
+"""お手本と横に並べるページ: 足と床、左右、切り出す枠。お手本の動画の、速さとカメラの直し方。"""
 import re
 import shutil
 import subprocess
-import sys
 import zlib
 from pathlib import Path
 
 import imageio_ffmpeg
 import numpy as np
 import pytest
+from PIL import Image
 
 from core import skeleton as S
 from core import surface
 from core.feet import pin_feet_by_video, still_feet
 from core.geometry import focal_px
+from pipeline import reference as R
 from pipeline import side_by_side as C
 from tests.synth import filmed as _filmed
 from tests.synth import skin as _skin
-from tools import unslow
 
 FPS = 60.0
 
@@ -236,10 +236,31 @@ def test_the_net_is_on_the_side_the_hand_swings_to(camera, net):
     clip, ph = _clip(camera)
     c, J = ph["contact"], clip["joints"]
     assert np.sign(J[c, S.R_WRIST, 0] - J[c, S.PELVIS, 0]) == net
-    assert C.toward("side", J, ph, True) == net
+    assert C.toward("side", J, ph["takeback"], c, True) == net
     ways = dict(C.viewpoints("side", net))
     assert ways["ネット側"] == [net, 0, 0] and ways["後ろ"] == [-net, 0, 0]
     assert next(iter(ways.values())) == [0, 0, 1]                       # 1つ目は、撮ったカメラから見た向き
+
+
+@pytest.mark.parametrize("hand", ["right", "left"])
+@pytest.mark.parametrize("kind", ["forehand", "backhand"])
+def test_a_video_from_behind_is_told_from_one_from_the_front(kind, hand):
+    """打つ側が、後ろから見れば画面の右、前からなら左に来る（右利きのフォア）。"""
+    ways = {}
+    for camera in ("behind", "front"):
+        J, T = _filmed(kind=kind, hand=hand, camera=camera)
+        c = round(T["contact"] * FPS)
+        ways[camera] = C.toward(camera, J, c - 12, c, hand == "right")
+    assert ways["behind"] == -ways["front"] == (1 if (kind == "forehand") == (hand == "right") else -1)
+
+
+def test_a_serve_gets_more_room_above_the_head():
+    clip, ph = _clip()
+    (x, y, w, h), thumb, scale = C.windows(clip, ph)
+    (x2, y2, w2, h2), thumb2, _ = C.windows(clip, ph, above=3.1)
+    assert (x2, w2) == (x, w) and y2 + h2 == pytest.approx(y + h, abs=2)     # 幅と、床の位置は変わらない
+    assert (h2 - h) / scale == pytest.approx(3.1 - C.ABOVE, abs=0.02)
+    assert (thumb2[3] - thumb[3]) / scale == pytest.approx(C.THUMB_ABOVE * (3.1 - C.ABOVE), abs=0.02)
 
 
 @pytest.mark.parametrize("run", [0.0, 1.5, 3.0])
@@ -297,11 +318,11 @@ def test_a_window_outside_the_picture_is_filled_with_black(box):
     assert 0 <= x and 0 <= y and x + w <= pw and y + h <= ph and pw >= size[0] + left and ph >= size[1] + top
 
 
-# -- スロー加工の動画を、撮ったときの速さに戻す ----------------------------------------
+# -- お手本の動画を、撮ったときの速さに戻す ----------------------------------------------
 def _write_video(path, frames, fps=30):
-    F, h, w = frames.shape
-    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{w}x{h}",
-                    "-r", str(fps), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path)], input=frames.tobytes(), check=True)
+    F, h, w = frames.shape[:3]
+    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "gray" if frames.ndim == 3 else "rgb24",
+                    "-s", f"{w}x{h}", "-r", str(fps), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path)], input=frames.tobytes(), check=True)
 
 
 def _moving(n):
@@ -313,23 +334,93 @@ def _moving(n):
 
 
 @pytest.mark.parametrize("first", [4, 2])
-def test_slow_motion_made_by_repeating_pictures_is_undone(tmp_path, monkeypatch, first):
+def test_slow_motion_made_by_repeating_pictures_is_undone(tmp_path, first):
     """4枚ずつ並べた動画から、違う絵を1枚ずつ、順番どおりに取り出すこと。始まりが途中からでも。"""
-    real, slow, out = _moving(20), tmp_path / "slow.mp4", tmp_path / "out" / "real.mp4"
+    real, slow = _moving(20), tmp_path / "slow.mp4"
     _write_video(slow, np.repeat(real, 4, axis=0)[4 - first:])
-    assert unslow.repeats(unslow.changes(slow))[0] == 4
-    monkeypatch.setattr(sys, "argv", ["unslow", str(slow), str(out)])
-    unslow.main()
-    raw = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-i", str(out), "-pix_fmt", "gray", "-f", "rawvideo", "-"],
-                         check=True, capture_output=True).stdout
-    got = np.frombuffer(raw, np.uint8).reshape(-1, 96, 96)
-    assert len(got) == 20 and np.abs(got.astype(int) - real).mean(axis=(1, 2)).max() < 5
+    at, fps = R.pictures(slow, 30, 0, None, None, None)
+    got = R._read(slow, at, (96, 96), gray=True)
+    assert fps == 30 and len(at) == 20 and np.abs(got.astype(int) - real).mean(axis=(1, 2)).max() < 5
 
 
-def test_a_normal_video_is_not_thinned_out(tmp_path, monkeypatch):
+@pytest.mark.parametrize("shot, step", [(None, 1), (60, 1), (120, 2), (240, 4)])
+def test_high_speed_video_is_thinned_out_around_the_contact(tmp_path, shot, step):
+    """1秒60枚前後に間引き、打点のコマは必ず残す。普通の速さの動画は、1枚も減らさない。"""
     video = tmp_path / "real.mp4"
-    _write_video(video, _moving(20))
-    monkeypatch.setattr(sys, "argv", ["unslow", str(video), str(tmp_path / "out.mp4")])
-    with pytest.raises(SystemExit, match="この道具は要りません"):
-        unslow.main()
-    assert not (tmp_path / "out.mp4").exists()
+    _write_video(video, _moving(24))
+    at, fps = R.pictures(video, 30, 0, None, 11 / 30, shot)
+    assert set(np.diff(at)) == {step} and 11 in at and at[0] < step and at[-1] >= 24 - step
+    assert fps == (shot or 30) / step
+    part, _ = R.pictures(video, 30, 5 / 30, 15 / 30, 11 / 30, shot)
+    assert set(part) == {i for i in at if 5 <= i <= 15}
+    with pytest.raises(SystemExit, match="コマがありません"):
+        R.pictures(video, 30, 5, 6, None, shot)
+
+
+# -- お手本の動画の、カメラの動きを止める ----------------------------------------------
+SIZE, FAR = (640, 480), 48.0                        # 元の絵の大きさと、撮ったレンズ [mm]
+
+
+@pytest.fixture(scope="module")
+def panned():
+    """カメラの向きを変えながら撮った 24 枚。背景は動かず、手前を人の代わりの四角が横切る。(絵, コマごとの向き)"""
+    rng, wide = np.random.default_rng(0), 1500
+    noise = [Image.fromarray(rng.integers(40, 216, (n, n), np.uint8)).resize((wide, wide), Image.Resampling.BICUBIC) for n in (40, 130, 400)]
+    world, f = Image.fromarray(np.mean([np.asarray(n, float) for n in noise], 0).astype(np.uint8)), focal_px(*SIZE, FAR)
+    s = np.linspace(-1, 1, 24)
+    turns = np.c_[0.06 * np.sin(2 * s), 0.16 * s, 0.01 * s ** 2]
+    F = np.stack([np.asarray(R.warp(world, R.lens_matrix(f, (wide, wide)) @ R.turn(w).T @ np.linalg.inv(R.lens_matrix(f, SIZE)), SIZE)) for w in turns])
+    man = np.asarray(noise[2])[:200, :90]
+    for i in range(len(F)):
+        F[i, 200:400, 60 + 18 * i:150 + 18 * i] = man[:, :]
+    return F, turns
+
+
+def test_the_camera_is_followed_and_its_lens_is_found(panned):
+    F, turns = panned
+    way = R.follow_camera(F)
+    assert way["seen"] and np.median(way["left"]) < 0.3
+    assert way["focal"] / focal_px(*SIZE, 1) == pytest.approx(FAR, rel=0.12)
+    middle = int(np.linalg.norm(way["turns"], axis=1).argmin())                         # 基準のコマ
+    for w, real in zip(way["turns"], turns):
+        ray = np.array([[x, y, 1] for x in (-0.3, 0, 0.3) for y in (-0.2, 0, 0.2)])     # 基準のコマの、画面のあちこち
+        a, b = ray @ R.turn(w).T, ray @ (R.turn(real) @ R.turn(turns[middle]).T).T
+        assert np.abs(a[:, :2] / a[:, 2:] - b[:, :2] / b[:, 2:]).max() < 0.012
+
+
+def test_a_camera_on_a_tripod_is_left_alone(panned):
+    F, _ = panned
+    still = np.repeat(F[:1], 12, axis=0)
+    for i in range(12):
+        still[i, 200:400, 20 * i:20 * i + 80] = 90                                      # 人だけが動く
+    assert R.follow_camera(still) is None
+
+
+def test_a_camera_that_cannot_be_followed_is_refused(panned):
+    """途中で場面が変わる動画など。間違ったまま止めると、体のほうが流れて見える。"""
+    F = panned[0]
+    with pytest.raises(SystemExit, match="止められません"):
+        R.follow_camera(np.concatenate([F[:12], F[12:, ::-1, ::-1]]))
+
+
+def test_the_background_stays_still_and_the_player_is_not_left_behind(tmp_path, monkeypatch, panned):
+    """撮った動画から、止まった背景の前を人だけが動く動画ができること。カメラが向いていなかったところにも、人の残像が無いこと。"""
+    F, turns = panned
+    video, out = tmp_path / "pan.mp4", tmp_path / "out" / "still.mp4"
+    _write_video(video, F)
+    names = {"neck": (0, -60), "root": (0, 20), "l_ankle": (-20, 90), "r_ankle": (20, 90), "nose": (0, -85), "l_hip": (-15, 20), "r_hip": (15, 20)}
+    people = np.full((len(F), len(R.IX), 2), np.nan)
+    for i in range(len(F)):
+        for name, d in names.items():
+            people[i, R.IX[name]] = np.array([105 + 18 * i, 300]) + d
+    monkeypatch.setattr(R, "read_poses", lambda v: {"frames": [{"t": i / 30} for i in range(len(F))]})
+    monkeypatch.setattr(R, "follow", lambda frames, wait: people)
+    r = R.ready(video, out, contact=0.5)
+    assert r["still"] and r["left"] < 1 and (r["frames"], r["fps"], r["contact"], round(r["slow"], 3)) == (24, 30, 0.5, 1)
+    assert r["size"][0] > SIZE[0] and r["guess"] == pytest.approx(FAR, rel=0.12)
+    assert focal_px(*r["size"], r["lens"]) == pytest.approx(focal_px(*SIZE, r["guess"]))        # 広げた絵でも、1° は同じ画素数
+    G = R._read(out, list(range(24)), r["size"], gray=True).astype(int)
+    x, y = r["size"][0] // 2, r["size"][1] // 2
+    top = G[:, y - 180:y - 80, x - 250:x + 250]                                          # 人の頭より上
+    assert np.abs(top - np.median(top, 0)).mean() < 4 < 15 < np.abs(F[:, 60:160, 70:570].astype(int) - np.median(F[:, 60:160, 70:570], 0)).mean()
+    assert R.about(out) == (30, r["size"])

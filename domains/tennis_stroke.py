@@ -33,6 +33,8 @@ SAM 3D Body は体全体の位置が10cmほど揺れる（issue 021）。腰や�
 
 振る向きで決める。上から見て、右利きのフォアは反時計回り、バックは時計回り（左利きは逆）。
 フォアの記録にバックが混ざると利き手が逆に出るので、比較の前に必ず気付ける（`side_key`）。
+
+ただし、手が頭よりずっと上にある打球は、サーブとして分ける（`stroke_of`。測るのは `tennis_serve.py`）。
 """
 
 from __future__ import annotations
@@ -41,7 +43,7 @@ import numpy as np
 
 from core import Kinematics, detect_up_axis, joint_angle
 from core.skeleton import (
-    FOOT_IDS, L_ANKLE, L_ELBOW, L_FOOT, L_HIP, L_KNEE, L_SHOULDER, L_WRIST, NECK, PELVIS,
+    FOOT_IDS, HEAD, L_ANKLE, L_ELBOW, L_FOOT, L_HIP, L_KNEE, L_SHOULDER, L_WRIST, NECK, PELVIS,
     R_ANKLE, R_ELBOW, R_FOOT, R_HIP, R_KNEE, R_SHOULDER, R_WRIST, SIDED,
 )
 from domains.base import NotImplementedDomain
@@ -59,6 +61,9 @@ ON_GROUND_M = 0.05
 BODY_MARGIN_M = 0.05
 #: 振り抜きと振り終わりを、打点の何秒後まで見るか。切り出したクリップは、打点の 0.6 秒後で終わる
 WRAP_S = 0.55
+#: 打点の前後で、打つ手が頭よりこれ以上高ければ、サーブとみなす [m]。実際のサーブ44本では 47cm 以上、フォア6本では
+#: 頭より 33cm 以上低かった
+OVERHEAD_M = 0.2
 #: 両手首の間がこれ以内なら、反対の手をラケットに添えているとみなす [m]。持ち手から首までは 35cm ほど。
 #: 実際の7本では、添えている間は 22〜36cm、離すとすぐ 50cm を超えた
 BOTH_HANDS_M = 0.45
@@ -76,11 +81,16 @@ def swing_turn(joints: np.ndarray) -> float:
     return float(spin.sum() / (np.abs(spin).sum() + 1e-12))
 
 
-def stroke_of(joints: np.ndarray, hand: str) -> str | None:
-    """フォアかバックか。レジストリ上の名前で返す。はっきりしなければ None。
+def stroke_of(joints: np.ndarray, hand: str, contact: float) -> str | None:
+    """フォアか、バックか、サーブか。レジストリ上の名前で返す。はっきりしなければ None。contact は打点のコマ。
 
-    実際の14本では向きがすべて正しく、絶対値は 0.25〜0.72 だった。
+    フォアとバックは、実際の14本で向きがすべて正しく、絶対値は 0.25〜0.72 だった。
+    スマッシュはサーブになる。体の使い方が違うので、外すのは選ぶ人に任せる。
     """
+    up_ax, up_sign = detect_up_axis(joints)
+    near = joints[max(0, round(contact) - 3):round(contact) + 4, :, up_ax] * up_sign
+    if (near[:, R_WRIST if hand == "right" else L_WRIST] - near[:, HEAD]).max() > OVERHEAD_M:
+        return "tennis_serve"
     turn = swing_turn(joints)
     if abs(turn) < 0.15:
         return None

@@ -316,6 +316,13 @@ def skin(J, per=8, thick=0.03):
     return np.concatenate([J[:, None, p] * (1 - s) + J[:, None, c] * s + o for p, c in surface.BONES for o in ring], axis=1)
 
 
+def filmed_serve(fps=30.0, contact=1.21, dur=1.9):
+    """6m 先のサーブを、`synth_stroke` と同じ長さに切ったもの。カメラ座標で、ネットは画面の左。"""
+    first = round((T_CONTACT - contact) * fps)
+    J = synth_serve(fps=fps)[0][first:first + int(dur * fps)] * [1, -1, -1]
+    return J - J[0, S.PELVIS] + [0, 0, 6]
+
+
 def filmed(slope=0.0, shake=0.0, camera="side_right", **kw):
     """6m 先で、その場で打つ1本。床は奥へ行くほど slope だけ下がり、奥行きが1コマごとに揺れる。(関節, 正解)"""
     J, T = synth_stroke(camera=camera, **kw)

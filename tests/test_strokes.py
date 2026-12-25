@@ -1,6 +1,7 @@
-"""ラリーから1人の打球を見つけ、フォアとバックに分けて測る。"""
+"""ラリーから1人の打球を見つけ、フォア・バック・サーブに分けて測る。"""
 import io
 import json
+import subprocess
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -13,7 +14,7 @@ from core import skeleton as S
 from domains.tennis_stroke import stroke_of
 from pipeline import people, reconstruction, records, report
 from pipeline import strokes as F
-from tests.synth import CAMERAS, synth_stroke
+from tests.synth import CAMERAS, filmed_serve, synth_stroke
 
 KINDS, HANDS = ("forehand", "backhand"), ("right", "left")
 
@@ -29,7 +30,7 @@ def _measure(J, T, kind, fps=60.0, **kw):
 @pytest.mark.parametrize("kind", KINDS)
 def test_every_camera_position_and_hand_gives_the_same_answer(kind, hand, camera, sam3d):
     J, T = synth_stroke(kind, hand, camera, sam3d=sam3d)
-    assert stroke_of(J, hand) == f"tennis_{kind}"
+    assert stroke_of(J, hand, T["contact"] * 60) == f"tennis_{kind}"
     m = _measure(J, T, kind)
     assert m["racket_side"] == T["racket_side"]
     side_on = camera.startswith("side")
@@ -40,6 +41,17 @@ def test_every_camera_position_and_hand_gives_the_same_answer(kind, hand, camera
         assert v == pytest.approx(T[k], abs=1.0), k
     ph = m["phases"]
     assert ph["takeback"] < ph["contact"] < ph["finish"] and abs(ph["contact"] / 60 - T["contact"]) < 0.01
+
+
+@pytest.mark.parametrize("sam3d", [True, False])
+def test_a_serve_is_told_from_a_stroke_by_how_high_the_hand_is(sam3d):
+    """ラリーの中で、打ったあとに手を高く上げても、サーブにはしないこと。"""
+    up = 1 if sam3d else -1
+    assert stroke_of(filmed_serve(60) * [1, up, 1], "right", 1.21 * 60) == "tennis_serve"
+    J, T = synth_stroke(sam3d=sam3d)
+    c = round(T["contact"] * 60)
+    J[c + 15:, S.R_WRIST] = J[c + 15:, S.HEAD] - [0, 0.6 * up, 0]
+    assert stroke_of(J, "right", c) == "tennis_forehand"
 
 
 def test_contact_between_two_frames_is_not_rounded():
@@ -154,6 +166,21 @@ def test_hit_sounds_are_timed_within_half_a_frame(loud):
     assert len(strong) == 3 and np.allclose(strong, at, atol=0.008)
 
 
+def test_the_hit_nearest_to_the_3d_contact_is_heard(monkeypatch):
+    """1本だけの動画では、3Dの動きから見た打点の近くの音を採る。遠い音・鈍い音・音の無い動画では、何も言わない。"""
+    late = 3.43 / F.SOUND_MPS
+    monkeypatch.setattr(F, "extract_samples", lambda v, sr: _sound([1.0, 2.0 + late], 4))
+    assert F.hit_near("x.mp4", 2.06, 3.43) == pytest.approx(2.0, abs=0.008)
+    assert F.hit_near("x.mp4", 2.3, 3.43) is None
+    monkeypatch.setattr(F, "extract_samples", lambda v, sr: _sound([], 4))
+    assert F.hit_near("x.mp4", 2.06, 3.43) is None
+
+    def silent(v, sr):
+        raise subprocess.CalledProcessError(1, "ffmpeg")
+    monkeypatch.setattr(F, "extract_samples", silent)
+    assert F.hit_near("x.mp4", 2.06, 3.43) is None
+
+
 def _rally(gap=2.0):
     """ラリー: 3秒に本人のフォア、5秒に相手の打球（本人は動かない）、7秒に本人のバック、9秒は素振り。"""
     rest = synth_stroke("forehand")[0][:1]
@@ -182,9 +209,25 @@ def test_only_the_players_own_hits_are_taken():
 ])
 def test_strokes_that_cannot_be_rebuilt_are_set_aside(why, spoil):
     t, xy = _rally()
-    assert F.problem(t, xy, 3.0, 1920) is None
+    assert F.problem(t, xy, 3.0, 1920, "forehand", "behind") is None
     spoil(xy)
-    assert why in F.problem(t, xy, 3.0, 1920)
+    assert why in F.problem(t, xy, 3.0, 1920, "forehand", "behind")
+
+
+def test_a_serve_from_the_front_is_set_aside():
+    """前から撮ったサーブは、測り方を決めていない。クラウドに送る前に分かること。"""
+    t, xy = _rally()
+    why = {view: F.problem(t, xy, 3.0, 1920, "overhead", view) for view in F.VIEWS}
+    assert "横か後ろから" in why.pop("front") and set(why.values()) == {None}
+
+
+def test_the_small_picture_of_a_serve_leaves_room_for_the_racket():
+    """伸ばした手が切れず、その上にも余白が残ること。合成した人は胴が短い（0.42m）ので、実際の人ではこの倍ほど空く。"""
+    J = filmed_serve(60)
+    P = _seen(J, torso_px=100)
+    c = {"start": 0.0, "end": (len(J) - 1) / 60, "kind": "overhead"}
+    top = F.window(np.arange(len(J)) / 60, P, c, 1920, 1080)[1] * 1080
+    assert (np.nanmin(P[:, F.WRISTS, 1]) - top) / (100 / 0.42) > 0.25
 
 
 def test_a_passer_by_does_not_take_over():
@@ -222,17 +265,17 @@ def rally(monkeypatch, tmp_path):
     made, sent, folder = {}, [], tmp_path / "clips"
     folder.mkdir()
 
-    def cut(*strokes, stranger=()):
+    def cut(*strokes, stranger=(), view="side"):
         rows = []
         for n, (real, guess) in enumerate(strokes, 1):
-            J, T = synth_stroke(real or "forehand", camera="side_right", fps=30.0)
+            J, T = (filmed_serve(), {"contact": 1.21}) if real == "serve" else synth_stroke(real or "forehand", camera="side_right", fps=30.0)
             J = (J if real else J[:1].repeat(len(J), axis=0)) + np.random.default_rng(n).normal(0, 0.001, J.shape)
             name = f"{n:02d}_{guess or 'unknown'}.mp4"
             (folder / name).write_bytes(bytes([n]))
             box = [0, 0, 300, 1080] if n in stranger else [800, 200, 1200, 1000]
             made[name] = {"s3_joints.npy": J, "s3_boxes.npy": np.array([box] * len(J), float)}
             rows.append({"no": n, "kind": guess, "clip": name, "contact_in_clip": T["contact"], "where": [0.5, 0.5]})
-        (folder / "strokes.json").write_text(json.dumps({"mark": "0123456789ab", "view": "side", "hand": "right", "fps": 30, "lens_mm": 24, "strokes": rows}))
+        (folder / "strokes.json").write_text(json.dumps({"mark": "0123456789ab", "view": view, "hand": "right", "fps": 30, "lens_mm": 24, "strokes": rows}))
 
     @contextmanager
     def fake(parts):
@@ -255,17 +298,31 @@ def rally(monkeypatch, tmp_path):
     return SimpleNamespace(cut=cut, run=run, sent=sent, store=tmp_path / "store")
 
 
-FORE, BACK = ("forehand",) * 2, ("backhand",) * 2
+FORE, BACK, SERVE = ("forehand",) * 2, ("backhand",) * 2, ("serve", "overhead")
 
 
 def test_clips_are_sorted_by_the_3d_motion_not_the_2d_guess(rally):
-    rally.cut(FORE, ("forehand", "backhand"), ("backhand", None), ("forehand", "overhead"), FORE)
-    got = rally.run(drop=[5])
-    assert sorted(rally.sent) == [1, 2, 3]                              # 頭上と、外した番号は送らない
-    assert {k: len(v["swings"]) for k, v in got.items()} == {"forehand": 2, "backhand": 1}
+    rally.cut(FORE, ("forehand", "backhand"), ("backhand", None), ("serve", "forehand"), SERVE, FORE)
+    got = rally.run(drop=[6])
+    assert sorted(rally.sent) == [1, 2, 3, 4, 5]                        # 外した番号は送らない
+    assert {k: len(v["swings"]) for k, v in got.items()} == {"forehand": 2, "backhand": 1, "serve": 2}
     assert got["forehand"]["swings"][0]["known"] == {"contact": 1.21} and got["forehand"]["lens_mm"] == 24
     reports = report.build_reports("s01", store=rally.store)
-    assert [(r["domain_label"], r["after"]["n"]) for r in reports] == [("テニス フォアハンド", 2), ("テニス バックハンド", 1)]
+    assert sorted((r["domain_label"], r["after"]["n"]) for r in reports) == [("テニス サーブ", 2), ("テニス バックハンド", 1), ("テニス フォアハンド", 2)]
+
+
+def test_a_theme_goes_only_to_the_strokes_that_measure_it(rally):
+    rally.cut(FORE, SERVE)
+    with pytest.raises(SystemExit, match="contact_apart_cm"):           # 前からしか測れない
+        rally.run(focus="contact_apart_cm")
+    assert not rally.sent
+    assert {k: v["focus"] for k, v in rally.run(focus="min_knee_deg_overall").items()} == {"forehand": None, "serve": "min_knee_deg_overall"}
+
+
+def test_a_serve_that_cannot_be_measured_from_there_is_left_out(rally, capsys):
+    """前からの動画では、2D でフォアに見えたものが、3D ではサーブだったとき。"""
+    rally.cut(FORE, ("serve", "forehand"), view="front")
+    assert set(rally.run()) == {"forehand"} and "2番はサーブです" in capsys.readouterr().out
 
 
 def test_clips_of_someone_else_or_without_a_swing_are_left_out(rally, capsys):

@@ -3,6 +3,12 @@
 計測の中身は core/ にある。ここにあるのは「サーブだからそう測る」部分だけ:
 打点をどう見つけるか、どの指標を選ぶか、どの閾値で欠点と呼ぶか。
 
+## 打点は音から受け取る
+
+ストロークと同じく、打球音で決めた時刻があれば `kin.known["contact"]` で受け取る。無ければ、ラケット側の手首が
+最も高くなったコマにする。手元の2本（自分の1本と、球がラケットに当たるコマを目で確かめたお手本1本）では、
+両者は1コマ以内で合った。ただし打点の前後は、1コマ（60fps）で肘が 7〜19° 伸びるので、音があるならそちらを使う。
+
 ## 判定の信頼度
 
 `domains/base.py` の TIER A/B/C に従う。下の TIER C を欠点として
@@ -15,6 +21,8 @@
 あっても、「プロと違うから直せ」とは言わない。
 
 ## 出典
+
+AIレポートに渡す根拠表は `domains/tennis_serve_evidence.py`。このファイルの閾値の出どころは次の1本。
 
 [1] Kinematics characteristics of key point of interest during tennis serve
     among tennis players: a systematic review and meta-analysis.
@@ -56,12 +64,12 @@ TH_CONTACT_LATE_S = 0.10
 # [1] Section 3.4, Figure 3: 前脚の膝屈曲(トロフィー時) 64.5 ± 9.7°
 #     → 関節角 約 115°。個別研究のばらつきは 45.0°〜82.8° と非常に大きい。
 REF_KNEE_JOINT_DEG = 115.0
-TH_KNEE_SHALLOW_DEG = 145.0   # 屈曲 35° 相当。プロ平均より約 3SD 浅い
+TH_KNEE_SHALLOW_DEG = 145.0   # 屈曲 35° 相当。平均より約 3SD 浅い
 
 # [1] Section 3.6, Figure 7: 肘屈曲(接球時) 30.1 ± 15.9°
 #     → 関節角 約 150°。論文は「研究間・研究内のばらつきが大きい」と注記。
 REF_ELBOW_JOINT_DEG = 150.0
-TH_ELBOW_BENT_DEG = 134.0     # 屈曲 46° 相当。プロ平均より約 1SD 曲がっている
+TH_ELBOW_BENT_DEG = 134.0     # 屈曲 46° 相当。平均より約 1SD 曲がっている
 
 # [1] Section 3.4, Figure 2: 体幹傾斜(トロフィー時) 25.0 ± 7.1°
 #     ただしこれは**トロフィー時**であり、本実装が測る**接球時**ではない。
@@ -79,6 +87,12 @@ REF_TRUNK_LEAN_TROPHY_DEG = 25.0
 
 P_ELBOW = 60
 P_KNEE = 50
+
+#: 沈み込みを、打点の何秒前まで探すか。球をつくために前かがみになったところを、沈み込みと取り違えないように。
+#: 手元の44本では、いちばん沈むのは打点の 0.2〜0.5 秒前
+LOOK_BACK_S = 1.0
+#: 重心の頂点を、打点の何秒後まで探すか
+LOOK_ON_S = 0.3
 
 _RULE = "=" * 62
 
@@ -99,9 +113,11 @@ class TennisServe:
                             "SAM 3D Body": ("contact_height_m", "com_rise_m", "elbow_at_contact_deg", "racket_drop_deg")}
     #: 重心の頂点は打点とほぼ同じ瞬間なので描かない（60fps の42本で1〜3フレーム差）
     report_phases = ("loading", "contact")
+    #: 並べて見るページで、床から何mの高さまで写すか。打点で伸ばした手の先に、ラケットの長さを足した分
+    headroom_m = 3.1
     #: 表示用: 指標キー -> (ラベル, 単位, 小数桁, 向きの説明)
     metric_labels = {
-        "contact_height_m": ("打点の高さ", "m", 2, "床から"),
+        "contact_height_m": ("打点の高さ", "m", 2, "床から手首まで"),
         "com_rise_m": ("重心の伸び上がり", "m", 2, "沈み込み→頂点"),
         "min_knee_deg_overall": ("沈み込みの膝角", "°", 0, "小さいほど深い"),
         "elbow_at_contact_deg": ("打点の肘角", "°", 0, "大きいほど伸びている"),
@@ -119,13 +135,14 @@ class TennisServe:
     def detect_phases(self, kin: Kinematics) -> dict[str, int]:
         """打点・沈み込み・重心頂点。
 
-        打点     = ラケット側手首が最も高くなるフレーム
+        打点     = 打球音で決めた時刻。無ければ、ラケット側手首が最も高くなるフレーム
         沈み込み = その手前で重心が最も低くなるフレーム
         """
-        wrist_h = kin.height(kin.J[:, kin.idx("wrist")])
-        contact = int(np.argmax(wrist_h))
-        loading = int(np.argmin(kin.com_height[: max(contact, 1)]))
-        com_peak = int(np.argmax(kin.com_height))
+        highest = float(kin.height(kin.J[:, kin.idx("wrist")]).argmax())
+        contact = int(np.clip(round(kin.known.get("contact", highest)), 1, kin.F - 1))
+        first = max(0, contact - round(LOOK_BACK_S * kin.fps))
+        loading = first + int(kin.com_height[first:contact].argmin())
+        com_peak = loading + int(kin.com_height[loading:contact + round(LOOK_ON_S * kin.fps) + 1].argmax())
         return {"loading": loading, "contact": contact, "com_peak": com_peak}
 
     # -- 指標 --------------------------------------------------------------
@@ -133,6 +150,8 @@ class TennisServe:
         loading, contact = phases["loading"], phases["contact"]
         com_peak = phases["com_peak"]
         fps = kin.fps
+        at = float(np.clip(kin.known.get("contact", contact), 0, kin.F - 1))     # コマの境目に揃わない打点は、前後のコマから補間する
+        first = max(0, contact - round(LOOK_BACK_S * fps))
 
         knee = kin.knee_angles()
         body_h = kin.body_height_proxy()
@@ -156,13 +175,13 @@ class TennisServe:
             "foot_clearance_m": float(feet_h[loading:].max()),
             # 沈み込み
             "min_knee_deg": float(knee[loading]),
-            "min_knee_deg_overall": float(knee[: max(contact, 1)].min()),
+            "min_knee_deg_overall": float(knee[first:contact].min()),
             # 打点
-            "contact_height_m": float(wrist_h[contact]),
-            "contact_height_ratio": (float(wrist_h[contact] / body_h)
+            "contact_height_m": float(kin.at(wrist_h, at)),
+            "contact_height_ratio": (float(kin.at(wrist_h, at) / body_h)
                                      if body_h > 0 else float("nan")),
             "contact_vs_compeak_s": float((contact - com_peak) / fps),
-            "elbow_at_contact_deg": float(kin.elbow_angle()[contact]),
+            "elbow_at_contact_deg": float(kin.at(kin.elbow_angle(), at)),
             "trunk_lean_at_contact_deg": float(kin.trunk_lean()[contact]),
             # ラケットドロップ（TIER C。判定はしない）
             "racket_drop_deg": float(seg.max()) if len(seg) else float("nan"),
@@ -206,7 +225,7 @@ class TennisServe:
                 "title": "打点で肘が曲がっています",
                 "detail": (
                     f"接球時の肘の関節角が {elbow:.0f}°（180=伸びきり）。"
-                    f"プロの平均は約 {REF_ELBOW_JOINT_DEG:.0f}° です。"
+                    f"研究の平均は約 {REF_ELBOW_JOINT_DEG:.0f}° です。"
                 ),
                 "cue": "腕を伸ばしきって高い打点で捉えると、てこが長くなり打点も上がります。",
             })
@@ -222,11 +241,11 @@ class TennisServe:
                 "detail": (
                     f"最も曲げた時の膝の関節角が {knee:.0f}°"
                     "（180=伸びきり / 小さいほど深く曲げている）。"
-                    f"プロのトロフィー時は約 {REF_KNEE_JOINT_DEG:.0f}° です。"
+                    f"研究の平均は、トロフィー時に約 {REF_KNEE_JOINT_DEG:.0f}° です。"
                 ),
                 "cue": (
                     "膝を深く曲げてタメを作ると脚の力を使えます。"
-                    "ただしプロでも45°〜83°と幅が大きく、優先度は高くありません。"
+                    "ただし曲げる角度は、研究によって45°〜83°と幅が大きく、優先度は高くありません。"
                 ),
             })
 
@@ -254,13 +273,13 @@ class TennisServe:
             f"  伸び上がり   : {m['com_rise_m'] * 100:+.1f} cm / {m['drive_time_s']:.2f} 秒"
             "  ※GVHMR だけで復元すると、高さは映像の4割ほどに出る",
             f"  沈み込み膝角 : {m['min_knee_deg_overall']:.0f}° "
-            f"(180=伸びきり / **小さいほど深い** / プロ約{REF_KNEE_JOINT_DEG:.0f}°)",
+            f"(180=伸びきり / **小さいほど深い** / 研究の平均 約{REF_KNEE_JOINT_DEG:.0f}°)",
             "",
             "── 打点 ──",
-            f"  高さ          : {m['contact_height_m']:.3f} m (床から)",
+            f"  高さ          : {m['contact_height_m']:.3f} m (床から手首まで)",
             f"  重心頂点との差: {m['contact_vs_compeak_s']:+.2f} 秒 (0に近いほど良い)",
             f"  肘の角度      : {m['elbow_at_contact_deg']:.0f}° "
-            f"(180=伸びきり / **大きいほど伸びている** / プロ約{REF_ELBOW_JOINT_DEG:.0f}°)",
+            f"(180=伸びきり / **大きいほど伸びている** / 研究の平均 約{REF_ELBOW_JOINT_DEG:.0f}°)",
             "",
             "── 参考値（判定に使っていない）──",
             f"  ラケットドロップ  : {m['racket_drop_deg']:.0f}° "

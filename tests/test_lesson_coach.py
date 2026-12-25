@@ -1,6 +1,7 @@
 """AIレポート: 材料に無い数字や研究を載せないこと、数字が変わったら前の文章を載せないこと。"""
 import copy
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -131,6 +132,8 @@ def test_a_reference_adds_a_column_and_a_section(material):
     out = L.finish(m, _answer(m, ref=True), "x", "session")
     assert L.fits(out, rows) and L.fits(out, material.rows)             # 生徒の数字だけの表でも、同じ文章だと分かる
     assert not L.fits(out, [{**r, "ref": 1.0} for r in rows])           # お手本を替えたら、前の文章は使わない
+    said = "反対側から撮った映像"
+    assert said not in L.prompt(m) and said in L.prompt(replace(m, ref_turned=True))
 
 
 def test_the_first_lesson_and_later_changes_are_told_as_measured(tmp_path, material):

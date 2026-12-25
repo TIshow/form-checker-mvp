@@ -15,17 +15,18 @@ import numpy as np
 import analysis
 import domains
 from analysis import progress
+from core.skeleton import PELVIS
 from domains.base import short
 from domains.tennis_stroke import stroke_of
 from pipeline.files import LESSONS, write_json
 from pipeline.reconstruction import CHOICES, method_name, reconstruct, steady
-from pipeline.strokes import KINDS, mark_of
+from pipeline.strokes import KINDS, VIEWS, hit_near, mark_of
 from pipeline.video import LENS_MM, video_info
 
 #: --clips から使う本数の上限。打ち方ごと
 LIMIT = 10
-#: ラリーの動画から記録する打ち方
-STROKES = ("tennis_forehand", "tennis_backhand")
+#: 動画から打球を見つけて記録する打ち方と、見つけたときの種類（`strokes.kind_of`）
+STROKES = {"tennis_forehand": "forehand", "tennis_backhand": "backhand", "tennis_serve": "overhead"}
 #: 1つの記録の中で揃える撮り方と、その呼び名。違うものを混ぜると、数字の違いがフォームの違いに見える
 ALIKE = {"fps": "撮影フレームレート", "method": "3D復元の手法", "lens_mm": "レンズ"}
 
@@ -40,6 +41,11 @@ def safe(name: str) -> str:
 def views_of(domain: str) -> str:
     """その競技で選べる撮る向き。説明やエラーに出す文。"""
     return "、".join(f"{k}={v}" for k, v in domains.get(domain).views.items())
+
+
+def strokes_from(view: str) -> list[str]:
+    """その向きから撮った動画で、測れる打ち方。"""
+    return [name for name in STROKES if view in domains.get(name).views]
 
 
 def check(domain: str, view: str, focus: str | None, method: str) -> None:
@@ -76,11 +82,11 @@ def _same_way(ses: dict | None, head: dict) -> None:
 
 
 def add(student: str, day: str, view: str, fps: float, joints: list[Path], domain: str,
-        focus: str | None = None, store: Path = LESSONS, known: list[dict] | None = None,
+        focus: str | None = None, store: Path = LESSONS, known: list[dict | None] | None = None,
         redo: bool = False, lens: float | None = None, came: list[dict] | None = None) -> dict:
     """関節列を1回ぶんの記録として保存する。同じ日に足すと、続きとして加わる。
 
-    known は1本ごとの、音などで分かっている局面（`analysis.analyze`）。came は1本ごとの出どころで、
+    known は1本ごとの、音などで分かっている局面（`analysis.analyze`）。無い打球は None。came は1本ごとの出どころで、
     clip が1本の動画の場所、video が元の動画の印（`strokes.mark_of`）。関節列から直接記録したときだけ、無い。
     redo なら、その日の同じ競技・同じ向きの記録を捨てて作り直す（復元の結果は残る）。
     """
@@ -106,7 +112,7 @@ def add(student: str, day: str, view: str, fps: float, joints: list[Path], domai
     d.mkdir(parents=True, exist_ok=True)
     number = 1 + max((int(Path(s["file"]).stem.split("_")[1]) for s in ses["swings"]), default=0)
     for i, (src, J) in enumerate(zip(joints, new)):
-        extra = {"known": known[i]} if known else {}
+        extra = {"known": known[i]} if known and known[i] else {}
         m = analysis.analyze(steady(J, fps, head["method"]), fps, domain, **extra)[0]
         name = f"swing_{number + i:02d}.npy"
         np.save(d / name, J)
@@ -160,7 +166,7 @@ def pick(strokes: list[dict], drop: set[int], limit: int) -> list[dict]:
     if unknown:
         raise SystemExit(f"--drop の番号が一覧にありません: {', '.join(map(str, sorted(unknown)))}")
     out = []
-    for kind in ("forehand", "backhand", None):
+    for kind in (*KINDS, None):
         got = [c for c in strokes if c["clip"] and c["kind"] == kind and c["no"] not in drop]
         if len(got) > limit:
             print(f"   {KINDS.get(kind, '種類が不明の打球')}: {len(got)}本のうち{limit}本を使います（--limit で変えられます）")
@@ -183,7 +189,7 @@ def add_clips(student: str, day: str, clips: Path, method: str, drop: set[int] =
               focus: str | None = None, store: Path = LESSONS, redo: bool = False,
               say: Callable[[str], None] = lambda text: print(f"   ⚠️ {text}"),
               tell: Callable = lambda video, part, state: None) -> list[dict]:
-    """切り出した打球（`strokes.cut`）を復元し、フォアとバックに分けて記録する。
+    """切り出した打球（`strokes.cut`）を復元し、打ち方ごとに分けて記録する。focus は、それを測れる打ち方にだけ付ける。
 
     redo なら、同じ動画から前に記録した打球を、今回選んだものに入れ替える。ほかの動画の打球は残る。
     say には、外した打球などの知らせを1つずつ渡す。tell は `reconstruction.reconstruct` と同じ。
@@ -194,25 +200,29 @@ def add_clips(student: str, day: str, clips: Path, method: str, drop: set[int] =
         raise SystemExit(f"{clips} に strokes.json がありません。先に tools/find_strokes.py で切り出してください") from None
     called, lens, mark = method_name(method), cut["lens_mm"], cut["mark"]
     again = lambda s: redo and s.get("video") == mark          # 同じ動画から、前に記録したもの
-    folders = {name: folder_of(student, day, name, cut["view"], store) for name in STROKES}
+    folders = {name: folder_of(student, day, name, cut["view"], store) for name in strokes_from(cut["view"])}
+    themes = {name: focus if focus in progress.progress_metrics(name, cut["view"], called) else None for name in folders}
+    if focus and not any(themes.values()):
+        raise SystemExit(f"--focus の {focus} は、{VIEWS[cut['view']]}からでは測れません")
     for name, folder in folders.items():
-        check(name, cut["view"], focus, called)
         _same_way(_rest(folder, again), {"date": day, "domain": name, "fps": cut["fps"], "method": called, "lens_mm": lens})
     chosen = pick(cut["strokes"], drop, limit)
     if not chosen:
-        raise SystemExit("記録できるフォアハンドとバックハンドがありません")
+        raise SystemExit("記録できる打球がありません")
     videos = [clips / c["clip"] for c in chosen]
     results = reconstruct(videos, Path(store) / safe(student) / day / "recon", method, cut["fps"], lens, tell=tell)
     groups: dict[str, list] = {}
     for c, video, result in zip(chosen, videos, results):
         J = steady(np.load(result), cut["fps"], called)
-        name = stroke_of(J, cut["hand"])            # 2D の目安ではなく、3D の動きで決める
+        name = stroke_of(J, cut["hand"], c["contact_in_clip"] * cut["fps"])     # 2D の目安ではなく、3D の動きで決める
         if not same_person(result, video, c, cut["fps"]):
             say(f"{c['no']}番は、別の人が復元されたので外しました")
         elif name is None:
             say(f"{c['no']}番は、フォアかバックか分からないので外しました")
+        elif name not in folders:
+            say(f"{c['no']}番はサーブです。{VIEWS[cut['view']]}からでは測れないので外しました")
         else:
-            if name != f"tennis_{c['kind']}":
+            if STROKES[name] != c["kind"]:
                 say(f"{c['no']}番は、3Dの動きを見て{short(domains.get(name).label).split()[-1]}として記録しました")
             groups.setdefault(name, []).append((result, {"contact": c["contact_in_clip"]}, {"clip": str(video.resolve()), "video": mark}))
     if not groups:
@@ -224,8 +234,19 @@ def add_clips(student: str, day: str, clips: Path, method: str, drop: set[int] =
     for name in STROKES:
         if name in groups:
             joints, known, came = map(list, zip(*groups[name]))
-            done.append(add(student, day, cut["view"], cut["fps"], joints, name, focus, store, known, lens=lens, came=came))
+            done.append(add(student, day, cut["view"], cut["fps"], joints, name, themes[name], store, known, lens=lens, came=came))
     return done
+
+
+def _heard(video: Path, joints: Path, fps: float, domain: str) -> dict | None:
+    """打球音で決めた打点。3Dの動きから見た打点の近くに、鋭い音が無ければ None。スロー撮影の動画は、音もゆっくりなので使わない。"""
+    info, kind = video_info(str(video)), progress.kind_of_file(joints)
+    if not info or abs(info["fps"] - fps) > 1:
+        return None
+    c = analysis.analyze(steady(np.load(joints), fps, progress.METHODS[kind]), fps, domain)[0]["phases"]["contact"]
+    seen = np.load(joints if kind in progress.IN_CAMERA else joints.with_name("gv_cam_joints.npy"))      # カメラから見た位置
+    at = hit_near(video, c / fps, float(np.linalg.norm(seen[c, PELVIS])))
+    return None if at is None else {"contact": at}
 
 
 def add_videos(student: str, day: str, view: str, fps: float, videos: list[Path], domain: str, method: str,
@@ -234,4 +255,5 @@ def add_videos(student: str, day: str, view: str, fps: float, videos: list[Path]
     check(domain, view, focus, method_name(method))
     joints = reconstruct(videos, Path(store) / safe(student) / day / "recon", method, fps, lens)
     came = [{"clip": str(v.resolve()), "video": mark_of(v)} for v in videos]
-    return add(student, day, view, fps, joints, domain, focus, store, redo=redo, lens=lens, came=came)
+    known = [_heard(v, j, fps, domain) for v, j in zip(videos, joints)] if domain in STROKES else None
+    return add(student, day, view, fps, joints, domain, focus, store, known, redo=redo, lens=lens, came=came)
