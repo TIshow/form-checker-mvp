@@ -13,6 +13,7 @@ Status: Open（残りは、GVHMR の登録と、SMPL-X の権利者・Meta へ�
 登録を済ませれば、承認も費用も不要。SMPL / SMPL-X は別途」と返信があった。
 LICENSE 原文も確認した（Project Registration License v1.0、2026-12-14 の
 [`07baa88`](https://github.com/zju3dv/GVHMR/blob/07baa88d928103957f43689edb19abf5a8fba2f5/LICENSE)）。
+使っている版も、2026-12-25 にこの版へ上げた。
 **下の 2026-08-08 時点の記述（GVHMR は非商用）は、この節で上書きする。**
 
 | 条件 | 原文 | うちへの影響 |

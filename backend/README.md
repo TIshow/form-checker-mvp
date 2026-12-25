@@ -79,8 +79,8 @@ modal run backend/reconstruct_sam3d.py::fetch_checkpoints  # SAM 3D Body の重�
   変えても作り直しにならない
 - **`GEM-X` という名前のものを消さない。** GEM-X は使っていないが、SAM 3D Body の本体（リポジトリと、Volume `gemx-assets` の
   重み）がその中にある
-- **GVHMR の版は固定してある**（`reconstruct.py` の `COMMIT`）。上げる前に、
-  [issue 021](../docs/issues/021-mvp-direction.md) の「有料にするときにやること」を読む
+- **GVHMR の版は固定してある**（`reconstruct.py` の `COMMIT`。2026-12-14 の版）。上げるときは、作者が変えたところと
+  LICENSE を読み、記録の打球をもう一度復元して、数字が変わらないことを確かめる
 - 動画は、劣化なしで書き直してから読ませる。ふつうに圧縮し直すと、割り当てられたマシンの CPU の数で絵がわずかに変わり、
   同じ動画なのに、関節が 3mm ほど（最大 2〜3cm）動くことがあった
 - 関節の並び（`core/convert.py`）は、起動のたびに MHR の名前と照合し、食い違えば止まる
