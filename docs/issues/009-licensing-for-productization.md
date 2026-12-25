@@ -1,7 +1,11 @@
-# Issue 009: 製品化のライセンス制約（GVHMR は条件付きで可に。残りは SMPL と YOLOv8）
+# Issue 009: 製品化のライセンス制約（GVHMR は条件付きで可。SMPL のモデルと YOLOv8 は外した）
 
-Status: Open（登録・SMPL・YOLOv8 の3つが残る）
+Status: Open（残りは、GVHMR の登録と、SMPL-X の権利者・Meta への確認）
 作成: 2026-08-08
+
+> **2026-12-25 更新**: 人体モデルの SMPL / SMPL-X と、YOLOv8 は、もう使っていない（[026](026-own-skeleton.md)）。
+> 有料にする前にやることの一覧は [021](021-mvp-direction.md) の「有料にするときにやること」が正本。
+> この先の、SMPL と YOLOv8 を前提にした記述は、そこに至る経緯として残す。
 
 ## 2026-12-24 更新: GVHMR が条件付きで商用可になった
 
@@ -26,12 +30,11 @@ LICENSE 原文も確認した（Project Registration License v1.0、2026-12-14 �
 
 1. **登録**（無料）: 上の LICENSE にあるフォーム。競技ごとに製品が別なら別登録。
    **まだしていない。** レッスンを有料にするので、GVHMR を使う前に要る（2026-12-24。[021](021-mvp-direction.md)）
-2. **SMPL / SMPL-X の商用ライセンス**（有償）: `backend/reconstruct.py` は両方の
-   モデルファイルを読み込む。GVHMR の許諾には含まれない。窓口は Meshcapade
-3. **YOLOv8 の差し替え**（無料）: AGPL-3.0。GVHMR のデモが人物検出に使っている。
-   YOLOX なら SAM 3D Body 側で実績がある
-
-3つとも済むまで、**先方に見せる結果は SAM 3D Body のまま**にする。
+2. **SMPL / SMPL-X**: モデルのファイルは使わない形にした（2026-12-25、[026](026-own-skeleton.md)）。
+   骨格の基準に使うのは、作者が CC BY 4.0 で公開している「SMPL-X Body」の部分だけで、出どころを書けば商用に使える。
+   **残るのは確認1通。** GVHMR の重みは SMPL-X のデータで学習されているので、使う側にも契約が要るかを聞く。
+   窓口は Max Planck Innovation（smpl@max-planck-innovation.de）
+3. ✅ **YOLOv8 を外す**: AGPL-3.0。人の枠は Mac の Vision で作り、クラウドの環境にも入れていない
 
 ## なぜ今これを書くか
 
@@ -342,14 +345,14 @@ TRAM は世界座標の**原点の置き方が GVHMR と違う**（床を y≈0 
 | | ライセンス | 動作の再現 | 役割 |
 |---|---|---|---|
 | **SAM 3D Body + MHR** | **SAM License + Apache-2.0（商用可）** | ○ GVHMR とほぼ一致 | **出荷用** |
-| **GVHMR** | PRL v1.0（用途限定・要登録。SMPL は別） | ◎ | **基準。登録・SMPL・YOLOv8 が済めば出荷候補** |
+| **GVHMR** | PRL v1.0（用途限定・要登録） | ◎ | **SAM 3D Body と組み合わせて使う**（2026-12-25、[021](021-mvp-direction.md)） |
 | GEM-X | Apache-2.0 | ✗ サーブで動作が崩れる | 評価記録。SAM 3D Body の重みの供給元 |
 | TRAM | MIT（SMPL 依存） | △ | 評価記録 |
 | WHAM | MIT | 未評価 | — |
 
 「品質で選べるのは GVHMR だけ、商用で選べるのは GVHMR 以外だけ」という
-噛み合わない状態は、**SAM 3D Body で解消した**。GVHMR は研究・検証の範囲で
-基準として使い続ける（ライセンス上それは許される）。
+噛み合わない状態は、**SAM 3D Body で解消した**。その後 GVHMR も条件付きで商用可になり、
+2026-12-25 からは両方を組み合わせている。
 
 **未確認で残っているもの: SAM 3D Body の学習データの素性。** SAM License は
 商用可だが、GEM-X の `trained on NVIDIA-owned data only` に当たる明示が無い。

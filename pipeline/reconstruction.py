@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from analysis import progress
+from core.body import fit, place
 from core.combine import combine
 from core.filter import temporal_smooth, window_for
 from core.geometry import focal_px
@@ -23,12 +24,11 @@ from pipeline.files import digest
 from pipeline.people import person_boxes
 from pipeline.video import video_info
 
-#: クラウドで動かす復元 -> (backend/ のモジュール, 出てくる関節列)
-BACKENDS = {"gvhmr": ("reconstruct", "gv_joints.npy"),
-            "sam3d": ("reconstruct_sam3d", "s3_joints.npy")}
-#: --method -> (動かす復元を順番に, 記録する関節列)。両方のときは core/combine.py で1つにする
-CHOICES = {"both": (("sam3d", "gvhmr"), "gs_joints.npy"),
-           **{k: ((k,), joints) for k, (_, joints) in BACKENDS.items()}}
+#: クラウドで動かす復元 -> (呼び名, backend/ のモジュール, 出てくるファイルのうち、最後に書く「済み」の印)
+BACKENDS = {"sam3d": ("SAM 3D Body", "reconstruct_sam3d", "s3_joints.npy"),
+            "gvhmr": ("GVHMR", "reconstruct", "gv_pose.npz")}
+#: --method -> (動かす復元を順番に, 記録する関節列)。GVHMR は、本人の骨格を SAM 3D Body からもらうので、1つでは動かない
+CHOICES = {"both": (("sam3d", "gvhmr"), "gs_joints.npy"), "sam3d": (("sam3d",), "s3_joints.npy")}
 #: 同時に動かす復元の数。Modal の無料プランで同時に使える GPU が10台
 PARALLEL = 10
 #: これより長い動画は、1本に何回も動作が入っているとみなして止める
@@ -75,13 +75,12 @@ def cloud(parts: tuple[str, ...]):
     """Modal を1回だけ起動し、動画1本を1つの手法で復元して {ファイル名: 中身} を返す関数を渡す。"""
     # Modal のクライアントが接続を閉じ忘れたという通知。1本ごとに出るが、結果には影響しない
     logging.getLogger("asyncio").addFilter(lambda r: "Unclosed connection" not in r.getMessage())
-    mods = {p: importlib.import_module(f"backend.{BACKENDS[p][0]}") for p in parts}
+    mods = {p: importlib.import_module(f"backend.{BACKENDS[p][1]}") for p in parts}
     with ExitStack() as running:
         for mod in mods.values():
             running.enter_context(mod.app.run())
             print(f"   処理の記録: {mod.app.get_dashboard_url()}", flush=True)
-        yield lambda part, video, boxes, lens: mods[part].reconstruct.remote(
-            video.read_bytes(), video.name, boxes=boxes, lens_mm=lens)
+        yield lambda part, video, inputs: mods[part].reconstruct.remote(video.read_bytes(), video.name, **inputs)
 
 
 def body_surface(folder: Path) -> tuple[np.ndarray, np.ndarray]:
@@ -90,18 +89,19 @@ def body_surface(folder: Path) -> tuple[np.ndarray, np.ndarray]:
         return unpack(f["packed"]) / 1e4 + np.load(folder / "s3_cam_t.npy")[:, None], f["faces"]
 
 
-def box_for(video: Path, folder: Path, lens: float | None) -> list:
-    """復元に渡す、人を囲む枠。先に SAM 3D Body が済んでいれば、その体の表面にぴったり合わせる。
+def inputs_for(part: str, video: Path, folder: Path, lens: float | None) -> dict:
+    """その復元に、動画と一緒に渡すもの（人を囲む枠・レンズ・骨格）。folder は、その動画の結果の置き場所。
 
+    GVHMR には、先に済ませた SAM 3D Body の結果から、体の表面をちょうど囲む枠と、本人の骨格を渡す。
     GVHMR は枠の大きさから距離を決めるので、枠が揺れると体が前後に揺れる。
     """
-    if (folder / "s3_surface.npz").exists():
-        info = video_info(str(video))
-        size = info["width"], info["height"]
-        boxes = outline(body_surface(folder)[0], focal_px(*size, lens), size)
-    else:
-        boxes = person_boxes(video)
-    return boxes.round(1).tolist()
+    if part == "sam3d":
+        return {"boxes": person_boxes(video).round(1).tolist(), "lens_mm": lens}
+    info = video_info(str(video))
+    size = info["width"], info["height"]
+    boxes = outline(body_surface(folder)[0], focal_px(*size, lens), size)
+    return {"boxes": boxes.round(1).tolist(), "lens_mm": lens,
+            "skeleton": fit(np.load(folder / "s3_joints.npy")).tolist()}
 
 
 def reconstruct(videos: list[Path], out: Path, method: str, fps: float, lens: float | None = None,
@@ -129,17 +129,18 @@ def reconstruct(videos: list[Path], out: Path, method: str, fps: float, lens: fl
         part = None
         try:
             for part in parts:
-                done = result.with_name(BACKENDS[part][1])
+                called, _, file = BACKENDS[part]
+                done = result.with_name(file)
                 if not done.exists():
                     tell(video, part, "start")
-                    _save(send(part, video, box_for(video, done.parent, lens), lens), done)
-                    print(f"   ✅ {video.name} {method_name(part)}（開始から {(time.monotonic() - start) / 60:.1f} 分）", flush=True)
+                    _save(send(part, video, inputs_for(part, video, done.parent, lens)), done)
+                    print(f"   ✅ {video.name} {called}（開始から {(time.monotonic() - start) / 60:.1f} 分）", flush=True)
                 tell(video, part, "done")
             if method == "both":
-                np.save(result, combine(np.load(result.with_name("gv_cam_joints.npy")),
-                                        np.load(result.with_name("s3_joints.npy")), fps))
+                with np.load(result.with_name("gv_pose.npz")) as pose:
+                    np.save(result, combine(place(**pose), np.load(result.with_name("s3_joints.npy")), fps))
         except Exception as e:      # 1本の失敗で、ほかの本を捨てない
-            print(f"   ❌ {video.name} {method_name(part)}: {type(e).__name__} {str(e)[:200]}", flush=True)
+            print(f"   ❌ {video.name} {called}: {type(e).__name__} {str(e)[:200]}", flush=True)
             failed.append(video.name)
             tell(video, part, "failed")
 
@@ -159,15 +160,15 @@ def reconstruct(videos: list[Path], out: Path, method: str, fps: float, lens: fl
     return results
 
 
-def _save(files: dict, joints: Path) -> None:
-    """クラウドから届いたファイルを置く。関節列は最後に書く。これがあることを「済み」の印にしているため。"""
-    joints.parent.mkdir(parents=True, exist_ok=True)
-    for file in sorted(files, key=lambda n: n == joints.name):
+def _save(files: dict, done: Path) -> None:
+    """クラウドから届いたファイルを置く。「済み」の印になる done は、最後に書く。"""
+    done.parent.mkdir(parents=True, exist_ok=True)
+    for file in sorted(files, key=lambda n: n == done.name):
         if not file.startswith("_"):
-            (joints.parent / file).write_bytes(files[file])
+            (done.parent / file).write_bytes(files[file])
     lost = int(files.get("_missing") or 0)
     if lost:
-        print(f"   ⚠️ {joints.parent.name}: {lost} コマで体を推定できず、前の値で埋めました", flush=True)
+        print(f"   ⚠️ {done.parent.name}: {lost} コマで体を推定できず、前の値で埋めました", flush=True)
 
 
 def steady(joints: np.ndarray, fps: float, method: str) -> np.ndarray:

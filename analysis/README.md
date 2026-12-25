@@ -25,17 +25,17 @@ print(analysis.format_report(metrics, feedback))
 
 ```bash
 python -m analysis --list
-python -m analysis --joints gv_joints.npy --fps 120
+python -m analysis --joints gs_joints.npy --fps 60
 python -m analysis --joints out/joints.npy --fps 60 --domain golf_swing --save out
 ```
 
 ## 入力
 
-`backend/` が出力する関節ファイル 1つ。
+復元の結果の関節ファイル 1つ（[backend/README.md](../backend/README.md) の「結果のファイル」）。
 
 | ファイル | 形状 | 内容 |
 |---|---|---|
-| `gv_joints.npy` | (F, 24, 3) | SMPL 24関節の world座標 [m] |
+| `gs_joints.npy` | (F, 24, 3) | 24関節の位置 [m]。カメラから見た座標 |
 
 他の骨格（SAM 3D Body の MHR など）は `core.convert` で並べ替えてから渡す。
 重心・上軸・利き側はすべて関節から導出するので、入力はこの1ファイルでよい。

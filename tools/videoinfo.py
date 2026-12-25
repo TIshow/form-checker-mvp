@@ -9,7 +9,7 @@ fps を取り違えると、時間に関わる指標（伸び上がり秒数・�
 
 注意: ここで出るのは**コンテナ上の再生フレームレート**。スローモーションとして
 引き伸ばして保存された動画は、実際の撮影レートがこれより高い。その場合は
-`--fps` に実撮影レートを手で指定すること（跳んでいる動きなら `tools/estimate_fps.py` で推定できる）。
+`--fps` に実撮影レートを手で指定すること。
 """
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def main() -> None:
         print(f"  再生時間 : {info['seconds']:.2f} 秒")
         print(f"  fps      : {info['fps']:.2f}"
               + ("  ※可変フレームレート" if info["vfr"] else ""))
-        print(f"  → 解析: python -m analysis --joints gv_joints.npy "
+        print(f"  → 解析: python -m analysis --joints gs_joints.npy "
               f"--fps {info['fps']:.0f} --save output")
 
 

@@ -29,7 +29,7 @@
 | 打点(ヒットポイント) | 旧実装のボール検出はモック（偽データ） |
 | プロ比較 | 時間同期・体格正規化なしのフレーム単位差分は、同じ局面を比べていない |
 
-→ **土台を world-grounded な3D人体復元に置き換える。**
+→ **土台を3D人体復元に置き換える。**
 
 旧2D実装は `legacy-2d` ブランチに保存してある（参照専用）。
 
@@ -80,16 +80,14 @@
 
 ### ⚠️ 撮影要件: カメラは固定（三脚）
 
-3D復元は**静止カメラ前提**で呼んでいる（GVHMR の `-s`）。カメラが動くと、その
-動きが人物の動きとして世界座標に足し込まれる。実測でお手本用の放送クリップは
-背景が毎秒6.3%流れており、その結果:
+3D復元は、**止まったカメラ**で撮った動画を前提にしている。カメラが動くと、その動きが人の動きに足し込まれる。
+背景が毎秒6.3%流れる放送の映像を、そのまま使ったとき（GVHMR だけで復元していたころの実測）:
 
 | | 影響 |
 |---|---|
-| 重心の伸び上がり・跳躍・水平移動 | **使えない**（世界座標の並進そのもの） |
-| 打点タイミング | **使えない**（重心ピークとの差なので） |
-| 膝・肘・体幹の角度 | 使える（`body_pose` 由来で影響を受けにくい） |
-| 沈み込み・打点のフレーム | 使える（座標に依存しない） |
+| 重心の伸び上がり・跳躍・水平移動 | **使えない**（人とカメラの、どちらが動いたのか分からない） |
+| 打点タイミング | **使えない**（重心の頂点との差なので） |
+| 膝・肘・体幹の角度 | 使える（影響を受けにくい） |
 
 数値は計算できてしまうので、**もっともらしく間違った値**が出る。
 
@@ -119,6 +117,7 @@ core/          競技に依存しない計測（純numpy / GPU不要）
   skeleton.py    SMPL 24関節の定義・体節質量比
   geometry.py    幾何ユーティリティ
   kinematics.py  重心・床・関節角・捻転・手の向き・連鎖
+  body.py        本人の骨格を作り、GVHMR の角度を24関節の位置に直す
   combine.py     GVHMR と SAM 3D Body を1つの24関節にする
   convert.py     他の骨格 → SMPL24（SAM 3D Body の MHR）
   filter.py      動きをならす
@@ -159,9 +158,8 @@ tools/         コマンド。引数を読んで pipeline/ などを呼ぶ。互
   compare_lesson.py レッスンの打球を、お手本や本人のほかの打球と横に並べる（compare.html）
   coach.py          測った数字と根拠表から、LLM に文章を書かせる（AIレポート）
   reference.py      お手本の動画を、並べる前に直す（スローを元の速さに戻し、カメラの動きを止める）
-  camera_motion.py  カメラが動いていないか（動くと世界座標が壊れる）
-  videoinfo.py      動画の実fps（コンテナ上の再生レート）を読む
-  estimate_fps.py   空中の重心の落ち方から実fpsを推定（スロー動画用）
+  camera_motion.py  カメラが動いていないか（動くと、人の動きに足し込まれる）
+  videoinfo.py      動画の fps（ファイルに書いてある再生の速さ）を読む
 web/           ブラウザで見る（配信は web/devserver.py）。詳細は web/README.md
   index.html     一覧 — いま開けるページ
   upload.html    動画を解析する — 動画を入れ、本人の打球を選ぶと、比べるページとレポートができる
@@ -189,11 +187,12 @@ web/data/      ページが読むデータ
 
 GVHMR が非商用だった間に代替を3つ評価し、GEM-X・TRAM は撤去した。**いまは GVHMR と SAM 3D Body を
 両方動かし、組み合わせて使う**（2026-12-25。[issue 021](docs/issues/021-mvp-direction.md) の「復元の選び方」）。
-片方だけでも動く。いまは無料の試用の段階で、有料にするときにやることも同じ issue にまとめてある。
+SAM 3D Body だけでも動く（`--method sam3d`）。いまは無料の試用の段階で、有料にするときにやることも同じ issue に
+まとめてある。
 
-3D復元は GPU が要るため Modal 上で実行して**24関節**を返し、その関節から
-`core/` が重心・角度を、`domains/` が局面と判定を導出する、という分業。
-重心も上軸も関節の純関数なので、GPU側は関節までを担い、以降はローカルで動く。
+GPU が要る推定だけを Modal で動かし、手元で**24関節**にまとめる。その関節から `core/` が重心・角度を、
+`domains/` が局面と判定を導出する、という分業。重心も上の向きも関節だけから決まるので、
+ここから後ろは、復元の手法が替わっても変わらない。
 
 **1リポジトリで複数の競技**を扱う。共有するのは `core/`（計測）と
 保存・比較・表示で、競技ごとに違うのは局面・指標・判定だけ
@@ -296,13 +295,8 @@ python tools/lesson.py add --student s02 --domain golf_swing --view face_on --fp
 python tools/lesson.py report --student s02
 ```
 
-1本だけ復元して、数字を見るとき:
-
-```bash
-python tools/videoinfo.py videos/baseball/x.mp4     # 実fps。時間の指標はすべてこの値に依存する
-modal run backend/reconstruct_sam3d.py --video videos/baseball/x.mp4 --out output/x_s3
-python -m analysis --joints output/x_s3/s3_joints.npy --fps 24 --domain baseball_pitch
-```
+1本だけのときも同じ。`--videos` に1本だけ渡す。`--fps` には、撮ったときの1秒あたりの枚数を入れる
+（時間の指標はすべてこの値で決まる。`python tools/videoinfo.py x.mp4` で確かめる）。
 
 ## 実行環境について
 
@@ -314,6 +308,22 @@ python -m analysis --joints output/x_s3/s3_joints.npy --fps 24 --domain baseball
 - 待ち時間: ストローク6本を同時に流して約5分、サーブは1本で約6分（2026-12-25 実測）
 
 セットアップ手順は [backend/README.md](backend/README.md) を参照。
+
+---
+
+## 使っているモデルと、その許諾
+
+| | 使うところ | 許諾 |
+|---|---|---|
+| [GVHMR](https://github.com/zju3dv/GVHMR) | 奥行きと、動きの滑らかさ | 作者の独自の許諾。用途の限定があり、商用と団体での利用は、使う前に登録が要る（無料） |
+| [SAM 3D Body](https://github.com/facebookresearch/sam-3d-body) | 画面の上の位置、体の大きさ | SAM License（商用可） |
+| [MHR](https://github.com/facebookresearch/MHR) | 画面に出す体の表面 | Apache-2.0 |
+| [SMPL-X Body](https://smpl-x.is.tue.mpg.de/bodylicense.html) | 骨格の基準（[core/body.py](core/body.py)） | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.ja) |
+
+SMPL-X Body は courtesy of the Max Planck Institute for Intelligent Systems。平均の体から24関節の位置だけを取り、
+左右を平均し、本人の手足の長さに合わせて変えている。**人体モデルの SMPL / SMPL-X そのものは使っていない**
+（[issue 026](docs/issues/026-own-skeleton.md)）。経緯と、有料にするときに残っていることは
+[issue 009](docs/issues/009-licensing-for-productization.md) と [021](docs/issues/021-mvp-direction.md)。
 
 ---
 

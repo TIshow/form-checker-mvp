@@ -106,11 +106,9 @@ class TennisServe:
     plot_phases = ("loading", "contact")
     views = {"side": "横（胸が見える側）", "behind": "後ろ"}
     side_key = "racket_side"
-    #: 片方の手法だけで測ったときに、出さない指標。組み合わせたときは、全部出す（issue 021「復元の選び方」）。
-    #: GVHMR の世界座標では、腰が上がる量が映像の4割しかなく、1本ごとの大小も合わない（8本で確認）。
-    #: SAM 3D Body だけだと、体全体の位置がコマごとに揺れ、床からの高さと、それで決める打点の姿勢がずれる
-    unreliable_by_method = {"GVHMR": ("com_rise_m",),
-                            "SAM 3D Body": ("contact_height_m", "com_rise_m", "elbow_at_contact_deg", "racket_drop_deg")}
+    #: SAM 3D Body だけで測ったときに、出さない指標。体全体の位置がコマごとに揺れ、床からの高さと、それで決める
+    #: 打点の姿勢がずれる。GVHMR と組み合わせたときは、全部出す（issue 021「復元の選び方」）
+    unreliable_by_method = {"SAM 3D Body": ("contact_height_m", "com_rise_m", "elbow_at_contact_deg", "racket_drop_deg")}
     #: 重心の頂点は打点とほぼ同じ瞬間なので描かない（60fps の42本で1〜3フレーム差）
     report_phases = ("loading", "contact")
     #: 並べて見るページで、床から何mの高さまで写すか。打点で伸ばした手の先に、ラケットの長さを足した分
@@ -270,8 +268,7 @@ class TennisServe:
             "── 脚のドライブ ──",
             f"  重心の最低点 : {m['com_low_m']:.3f} m",
             f"  重心の最高点 : {m['com_peak_m']:.3f} m",
-            f"  伸び上がり   : {m['com_rise_m'] * 100:+.1f} cm / {m['drive_time_s']:.2f} 秒"
-            "  ※GVHMR だけで復元すると、高さは映像の4割ほどに出る",
+            f"  伸び上がり   : {m['com_rise_m'] * 100:+.1f} cm / {m['drive_time_s']:.2f} 秒",
             f"  沈み込み膝角 : {m['min_knee_deg_overall']:.0f}° "
             f"(180=伸びきり / **小さいほど深い** / 研究の平均 約{REF_KNEE_JOINT_DEG:.0f}°)",
             "",
@@ -285,7 +282,7 @@ class TennisServe:
             f"  ラケットドロップ  : {m['racket_drop_deg']:.0f}° "
             "(0=真上 / 180=真下 / 大きいほど深く落ちている)  ※基準値なし",
             f"  跳躍(足の浮き)    : {m['foot_clearance_m'] * 100:+.1f} cm  "
-            "※3手法とも過小評価する（issue 008）",
+            "※小さめに出る（issue 008）",
             f"  体幹の傾き(接球時): {m['trunk_lean_at_contact_deg']:.0f}°  "
             f"※文献はトロフィー時{REF_TRUNK_LEAN_TROPHY_DEG:.0f}°のみ報告",
             f"  打点/身長の比     : {m['contact_height_ratio']:.2f}  ※比較対象なし",

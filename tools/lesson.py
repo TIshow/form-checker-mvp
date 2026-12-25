@@ -22,7 +22,7 @@ r"""レッスンの記録と、前回との比較レポート（issue 021 段階
     python tools/lesson.py add --student s02 --domain golf_swing --view face_on --fps 60 \
         --videos a.mp4 b.mp4 c.mp4 d.mp4 e.mp4
 
-復元済みの関節列からでも記録できる（`--videos` の代わりに `--joints a/gv_joints.npy ...`）。
+復元済みの関節列からでも記録できる（`--videos` の代わりに `--joints a/gs_joints.npy ...`）。
 撮る向きの名前と、比べる指標は競技ごとに違う（`domains/<競技>.py`。一覧は `add --help`）。
 
 ## 決まり
@@ -31,7 +31,7 @@ r"""レッスンの記録と、前回との比較レポート（issue 021 段階
 - **同じ打ち方・同じ向き・同じ手法**どうしだけを比べる。1日に何種類記録してもよい
 - `--focus` は今日のテーマ。**次回それだけを単独で判定する**ので、比べる前に決めておく
 - 復元は、GVHMR と SAM 3D Body の両方で行い、良いほうを組み合わせる（`core/combine.py`）。
-  片方だけでも動く（`--method gvhmr` か `--method sam3d`）。手法を変えたら、前の記録とは比べられない
+  SAM 3D Body だけでも動く（`--method sam3d`）。手法を変えたら、前の記録とは比べられない
 - **スマホの1倍で撮る。** 2倍で撮ったときだけ `--lens 48` を付ける（`--clips` では find_strokes.py のほうに）
 - **やり直すときは `--redo`。** `--drop` の番号を変えて、もう一度実行する。復元は済んでいるので数秒で終わる
 - 記録は `lessons/<生徒>/<日付>/` に残る。**生徒の身体の記録なので git に入れない。**

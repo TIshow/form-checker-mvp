@@ -207,8 +207,6 @@ def build(folder: str, name: str, ref: Reference | None = None, label: str = "�
     except FileNotFoundError:
         raise SystemExit(f"{where} に記録がありません。先に tools/lesson.py add で記録してください") from None
     choice = next(k for k in CHOICES if method_name(k) == ses["method"])
-    if "sam3d" not in CHOICES[choice][0]:
-        raise SystemExit(f"体の表面は SAM 3D Body から取ります。この記録（{ses['method']}）では出せません")
     d = domains.get(ses["domain"])
     print(f"生徒の {len(ses['swings'])}本を読みます")
     mine = [read(Path(s["source"]), v, ses["fps"], ses["lens_mm"]) for s, v in zip(ses["swings"], videos_of(ses))]

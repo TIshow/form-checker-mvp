@@ -24,12 +24,12 @@ def _measure(J, T, kind, fps=60.0, **kw):
 
 
 # -- 測る --------------------------------------------------------------------
-@pytest.mark.parametrize("sam3d", [True, False])
+@pytest.mark.parametrize("up", [-1, 1])
 @pytest.mark.parametrize("camera", CAMERAS)
 @pytest.mark.parametrize("hand", HANDS)
 @pytest.mark.parametrize("kind", KINDS)
-def test_every_camera_position_and_hand_gives_the_same_answer(kind, hand, camera, sam3d):
-    J, T = synth_stroke(kind, hand, camera, sam3d=sam3d)
+def test_every_camera_position_and_hand_gives_the_same_answer(kind, hand, camera, up):
+    J, T = synth_stroke(kind, hand, camera, up=up)
     assert stroke_of(J, hand, T["contact"] * 60) == f"tennis_{kind}"
     m = _measure(J, T, kind)
     assert m["racket_side"] == T["racket_side"]
@@ -43,14 +43,13 @@ def test_every_camera_position_and_hand_gives_the_same_answer(kind, hand, camera
     assert ph["takeback"] < ph["contact"] < ph["finish"] and abs(ph["contact"] / 60 - T["contact"]) < 0.01
 
 
-@pytest.mark.parametrize("sam3d", [True, False])
-def test_a_serve_is_told_from_a_stroke_by_how_high_the_hand_is(sam3d):
+@pytest.mark.parametrize("up", [-1, 1])
+def test_a_serve_is_told_from_a_stroke_by_how_high_the_hand_is(up):
     """ラリーの中で、打ったあとに手を高く上げても、サーブにはしないこと。"""
-    up = 1 if sam3d else -1
-    assert stroke_of(filmed_serve(60) * [1, up, 1], "right", 1.21 * 60) == "tennis_serve"
-    J, T = synth_stroke(sam3d=sam3d)
+    assert stroke_of(filmed_serve(60) * [1, -up, 1], "right", 1.21 * 60) == "tennis_serve"
+    J, T = synth_stroke(up=up)
     c = round(T["contact"] * 60)
-    J[c + 15:, S.R_WRIST] = J[c + 15:, S.HEAD] - [0, 0.6 * up, 0]
+    J[c + 15:, S.R_WRIST] = J[c + 15:, S.HEAD] + [0, 0.6 * up, 0]
     assert stroke_of(J, "right", c) == "tennis_forehand"
 
 
@@ -279,8 +278,8 @@ def rally(monkeypatch, tmp_path):
 
     @contextmanager
     def fake(parts):
-        def send(part, video, boxes, lens):
-            assert lens == 24                               # スマホの1倍
+        def send(part, video, inputs):
+            assert inputs["lens_mm"] == 24                  # スマホの1倍
             sent.append(int(video.name[:2]))
             out = {}
             for name, a in made[video.name].items():

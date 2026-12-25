@@ -240,12 +240,11 @@ def add_clips(student: str, day: str, clips: Path, method: str, drop: set[int] =
 
 def _heard(video: Path, joints: Path, fps: float, domain: str) -> dict | None:
     """打球音で決めた打点。3Dの動きから見た打点の近くに、鋭い音が無ければ None。スロー撮影の動画は、音もゆっくりなので使わない。"""
-    info, kind = video_info(str(video)), progress.kind_of_file(joints)
+    info, J, method = video_info(str(video)), np.load(joints), progress.METHODS[progress.kind_of_file(joints)]
     if not info or abs(info["fps"] - fps) > 1:
         return None
-    c = analysis.analyze(steady(np.load(joints), fps, progress.METHODS[kind]), fps, domain)[0]["phases"]["contact"]
-    seen = np.load(joints if kind in progress.IN_CAMERA else joints.with_name("gv_cam_joints.npy"))      # カメラから見た位置
-    at = hit_near(video, c / fps, float(np.linalg.norm(seen[c, PELVIS])))
+    c = analysis.analyze(steady(J, fps, method), fps, domain)[0]["phases"]["contact"]
+    at = hit_near(video, c / fps, float(np.linalg.norm(J[c, PELVIS])))      # カメラから見た座標なので、これがカメラからの距離
     return None if at is None else {"contact": at}
 
 

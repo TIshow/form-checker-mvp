@@ -369,7 +369,7 @@ def panned():
     world, f = Image.fromarray(np.mean([np.asarray(n, float) for n in noise], 0).astype(np.uint8)), focal_px(*SIZE, FAR)
     s = np.linspace(-1, 1, 24)
     turns = np.c_[0.06 * np.sin(2 * s), 0.16 * s, 0.01 * s ** 2]
-    F = np.stack([np.asarray(R.warp(world, R.lens_matrix(f, (wide, wide)) @ R.turn(w).T @ np.linalg.inv(R.lens_matrix(f, SIZE)), SIZE)) for w in turns])
+    F = np.stack([np.asarray(R.warp(world, R.lens_matrix(f, (wide, wide)) @ R.rotation(w).T @ np.linalg.inv(R.lens_matrix(f, SIZE)), SIZE)) for w in turns])
     man = np.asarray(noise[2])[:200, :90]
     for i in range(len(F)):
         F[i, 200:400, 60 + 18 * i:150 + 18 * i] = man[:, :]
@@ -384,7 +384,7 @@ def test_the_camera_is_followed_and_its_lens_is_found(panned):
     middle = int(np.linalg.norm(way["turns"], axis=1).argmin())                         # 基準のコマ
     for w, real in zip(way["turns"], turns):
         ray = np.array([[x, y, 1] for x in (-0.3, 0, 0.3) for y in (-0.2, 0, 0.2)])     # 基準のコマの、画面のあちこち
-        a, b = ray @ R.turn(w).T, ray @ (R.turn(real) @ R.turn(turns[middle]).T).T
+        a, b = ray @ R.rotation(w).T, ray @ (R.rotation(real) @ R.rotation(turns[middle]).T).T
         assert np.abs(a[:, :2] / a[:, 2:] - b[:, :2] / b[:, 2:]).max() < 0.012
 
 

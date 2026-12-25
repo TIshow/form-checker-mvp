@@ -13,7 +13,7 @@ import * as THREE from "three";
 import { BONES, createPane, linkCameras } from "./skeleton.js";
 import { createSurface, unpack } from "./surface.js";
 import { createDrawing } from "./drawing.js";
-import { coachHtml, day, esc } from "./coach.js";
+import { coachHtml, credit, day, esc } from "./coach.js";
 
 const $ = (id) => document.getElementById(id);
 const COLORS = ["#338ced", "#e76624"];                     // 左（生徒）、右（お手本か、本人のほかの打球）
@@ -216,7 +216,7 @@ async function main() {
   $("title").textContent = set.heading;
   $("sub").textContent = set.sub;
   $("links").innerHTML = `<a href="report.html?student=${esc(set.student)}">生徒に渡すレポート</a>　<a href="./">一覧</a>`;
-  $("about").innerHTML = set.about.map((t) => `<p>${esc(t)}</p>`).join("");
+  $("about").innerHTML = [...set.about.map(esc), credit(set.method)].filter(Boolean).map((t) => `<p>${t}</p>`).join("");
   await Promise.all(slots.map((s) => s.clip.load()));
   $("stage").hidden = false;
 

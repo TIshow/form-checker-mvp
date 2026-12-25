@@ -55,7 +55,7 @@ def analyze(joints: np.ndarray, fps: float = 30.0,
             known: dict[str, float] | None = None) -> tuple[dict, list[dict]]:
     """関節データから指標とフィードバックを求める。
 
-    joints  (F, 24, 3) SMPL 24関節の座標 [m]。世界座標でも、カメラから見た座標でもよい
+    joints  (F, 24, 3) 24関節の位置 [m]。上の向きは関節から決めるので、どの座標でもよい
     他の骨格は `core.convert` で並べ替えてから渡す。
     """
     d, kin = kinematics_for(joints, fps, domain, smooth_to_fps, known)

@@ -8,7 +8,9 @@ import pytest
 
 import domains
 from analysis import progress as P
+from core import skeleton as S
 from core import surface
+from core.body import REST
 from pipeline import reconstruction, records, report
 from pipeline.files import write_json
 from pipeline.strokes import mark_of
@@ -69,7 +71,7 @@ def test_focus_must_be_set_before_the_comparison():
     assert res["focus"] is None and not any(r["focus"] for r in res["rows"])
 
 
-@pytest.mark.parametrize("over", [{"view": "down_the_line"}, {"method": "GVHMR"}, {"fps": 30.0}])
+@pytest.mark.parametrize("over", [{"view": "down_the_line"}, {"method": "GVHMR + SAM 3D Body"}, {"fps": 30.0}])
 def test_refuses_to_compare_different_conditions(over):
     v = {"head_move_cm": [1.0] * 5}
     res = P.compare(_session(v), _session(v, **over))
@@ -82,11 +84,10 @@ def test_face_on_drops_spine_tilt():
 
 
 def test_a_serve_shows_only_what_the_method_can_measure():
-    """GVHMR だけでは伸び上がりが映像の4割、SAM 3D Body だけでは体の位置が揺れる。生徒に渡す紙に出さないこと。"""
+    """SAM 3D Body だけでは、体の位置が揺れる。当てにならない数字を、生徒に渡す紙に出さないこと。"""
     m = {k: [1.0] * 5 for k in domains.get("tennis_serve").headline}
     shown = lambda method: {r["key"] for r in P.first(_session(m, domain="tennis_serve", view="side", method=method))["rows"]}
     assert shown("SAM 3D Body") == {"min_knee_deg_overall"}
-    assert shown("GVHMR") == set(m) - {"com_rise_m"}
     assert shown("GVHMR + SAM 3D Body") == set(m)
 
 
@@ -138,7 +139,7 @@ def test_every_sport_gives_the_report_what_it_needs(name):
 @pytest.mark.parametrize("name", [n for n in domains.names() if domains.get(n).side_key])
 def test_a_swing_with_the_wrong_side_is_pointed_out(name):
     d = domains.get(name)
-    ses = [{"domain": name, "view": next(iter(d.views)), "method": "GVHMR", "fps": 60.0,
+    ses = [{"domain": name, "view": next(iter(d.views)), "method": "SAM 3D Body", "fps": 60.0,
             "swings": [{"metrics": {d.side_key: "R"}} for _ in range(5)]} for _ in range(2)]
     assert P.comparable(*ses) == []
     ses[1]["swings"][1]["metrics"][d.side_key] = "L"
@@ -241,7 +242,7 @@ def test_slow_motion_is_steadied_before_measuring(tmp_path):
     J = np.stack([np.interp(t, np.arange(len(slow)), c) for c in slow.reshape(len(slow), -1).T], -1).reshape(-1, 24, 3)
     J = J + np.random.default_rng(0).normal(0, 0.012, J.shape)
     got = {}
-    for prefix in ("s3", "gv"):
+    for prefix in ("s3", "gs"):
         f = tmp_path / prefix / f"{prefix}_joints.npy"
         f.parent.mkdir()
         np.save(f, J)
@@ -250,11 +251,11 @@ def test_slow_motion_is_steadied_before_measuring(tmp_path):
         assert np.array_equal(np.load(tmp_path / "store" / prefix / "2026-12-01" / "baseball_swing-side" / "swing_01.npy"),
                               J)                           # 生を残す
     assert abs(got["s3"]["phases"]["contact"] - contact * k) <= k
-    assert got["s3"]["phases"] != got["gv"]["phases"]          # 時系列の手法には手を加えない
+    assert got["s3"]["phases"] != got["gs"]["phases"]          # 組み合わせるときにならしてあるほうには、手を加えない
 
 
 @pytest.mark.parametrize("fps, method, same", [(30, "SAM 3D Body", True), (60, "SAM 3D Body", True),
-                                               (240, "SAM 3D Body", False), (240, "GVHMR", True)])
+                                               (240, "SAM 3D Body", False), (240, "GVHMR + SAM 3D Body", True)])
 def test_normal_speed_footage_is_left_alone(fps, method, same):
     J = np.random.default_rng(0).normal(size=(40, 24, 3))
     assert np.array_equal(reconstruction.steady(J, fps, method), J) == same
@@ -285,7 +286,7 @@ def test_wrong_options_stop_before_the_reconstruction(monkeypatch):
     from tools import lesson
     monkeypatch.setattr(records, "reconstruct", lambda *a: pytest.fail("復元が始まってしまった"))
     base = ["lesson.py", "add", "--student", "s01", "--fps", "60", "--videos", "x.mp4"]
-    for extra, word in ((["--view", "face_on", "--method", "gvhmr"], "--view"),
+    for extra, word in ((["--view", "face_on"], "--view"),
                         (["--domain", "golf_swing", "--view", "face_on", "--method", "sam3d",
                           "--focus", "spine_tilt_change_deg"], "--focus"),
                         (["--view", "side", "--method", "sam3d", "--focus", "com_rise_m"], "SAM 3D Body")):
@@ -296,56 +297,68 @@ def test_wrong_options_stop_before_the_reconstruction(monkeypatch):
 
 @pytest.fixture
 def cloud(monkeypatch, tmp_path):
-    """Modal の代わり。呼ばれた手法と動画を記録し、`fail` に入れた組だけ失敗する。"""
+    """Modal の代わり。呼ばれた手法と動画を記録し、`fail` に入れた組だけ失敗する。
+
+    SAM 3D Body は、背丈が「動画の大きさ」m の人を返す。GVHMR は、渡された骨格のまま立っている人を返す。
+    """
     from contextlib import contextmanager
     from types import SimpleNamespace
     calls, given, fail = [], [], set()
 
     @contextmanager
     def fake(parts):
-        def send(part, video, boxes, lens):
+        def send(part, video, inputs):
             assert part in parts
             calls.append((part, video.name))
-            given.append((boxes, lens))
+            given.append(inputs)
             if (part, video.name) in fail:
                 raise RuntimeError("out of memory")
-            files = {reconstruction.BACKENDS[part][1]: np.full((4, 24, 3), len(video.read_bytes()), float) + np.arange(24)[:, None]}
-            if part == "gvhmr":
-                files["gv_cam_joints.npy"] = files["gv_joints.npy"] * 2
-            out = {"render.mp4": b"v", "_fps": "60"}
+            size = len(video.read_bytes())
+            files = {"s3_joints.npy": np.repeat(REST[None] * size, 4, 0)} if part == "sam3d" else {
+                "gv_pose.npz": {"turns": np.zeros((4, 22, 3)), "root": np.zeros((4, 3)), "rest": np.array(inputs["skeleton"])}}
+            out = {"extra.bin": b"v", "_missing": "0"}
             for name, a in files.items():
-                np.save(buf := io.BytesIO(), a)
+                np.savez(buf := io.BytesIO(), **a) if isinstance(a, dict) else np.save(buf := io.BytesIO(), a)
                 out[name] = buf.getvalue()
             return out
         yield send
 
     monkeypatch.setattr(reconstruction, "cloud", fake)
     monkeypatch.setattr(reconstruction, "person_boxes", lambda v: np.array([[1.04, 2, 3, len(v.name)]]))
+    monkeypatch.setattr(reconstruction, "body_surface", lambda folder: (np.zeros((4, 1, 3)), None))
+    monkeypatch.setattr(reconstruction, "video_info", lambda v: {"width": 100, "height": 100, "seconds": 1.0, "fps": 60.0})
+    monkeypatch.setattr(reconstruction, "outline", lambda surface, focal, size: np.array([[5.04, 6, 7, 8]] * 4))
     videos = [tmp_path / f"serve_{i}.mp4" for i in range(5)]
     for i, v in enumerate(videos):
         v.write_bytes(b"x" * (i + 1))
-    return SimpleNamespace(calls=calls, given=given, fail=fail, videos=videos, run=lambda vs, method="gvhmr", fps=60.0, lens=None:
+    return SimpleNamespace(calls=calls, given=given, fail=fail, videos=videos, run=lambda vs, method="sam3d", fps=60.0, lens=None:
                            reconstruction.reconstruct(vs, tmp_path / "recon", method, fps, lens))
 
 
-@pytest.mark.parametrize("method, name", [("gvhmr", "gv_joints.npy"), ("sam3d", "s3_joints.npy")])
-def test_videos_go_to_the_chosen_method_and_keep_their_order(cloud, method, name):
-    got = cloud.run(cloud.videos, method)
-    assert sorted(cloud.calls) == [(method, f"serve_{i}.mp4") for i in range(5)]
-    assert [int(np.load(g)[0, 0, 0]) for g in got] == [1, 2, 3, 4, 5]
-    assert {g.name for g in got} == {name}
-    assert {name, "render.mp4"} <= {p.name for p in got[0].parent.iterdir()}
+def test_videos_go_to_the_chosen_method_and_keep_their_order(cloud):
+    got = cloud.run(cloud.videos, "sam3d")
+    assert sorted(cloud.calls) == [("sam3d", f"serve_{i}.mp4") for i in range(5)]
+    assert cloud.given == [{"boxes": [[1.0, 2, 3, 11]], "lens_mm": None}] * 5
+    assert [round(np.load(g)[0, S.PELVIS, 1] / REST[S.PELVIS, 1]) for g in got] == [1, 2, 3, 4, 5]
+    assert {p.name for p in got[0].parent.iterdir()} == {"s3_joints.npy", "extra.bin"}
 
 
-def test_both_methods_get_the_same_person_and_lens_and_become_one(cloud, monkeypatch):
-    monkeypatch.setattr(reconstruction, "combine", lambda gvhmr, sam3d, fps: gvhmr + 100 * sam3d + 10000 * fps)
+def test_the_second_method_gets_the_skeleton_of_the_same_person_and_they_become_one(cloud, monkeypatch):
+    """GVHMR には、先に済んだ SAM 3D Body から、体をちょうど囲む枠と、本人の骨格を渡す。別の人のものと取り違えないこと。"""
+    monkeypatch.setattr(reconstruction, "combine", lambda gvhmr, sam3d, fps: np.stack([gvhmr, sam3d, 0 * sam3d + fps]))
     got = cloud.run(cloud.videos[:2], "both", lens=24)
-    assert sorted(cloud.calls) == [(p, f"serve_{i}.mp4") for p in ("gvhmr", "sam3d") for i in range(2)]
-    for v in ("serve_0.mp4", "serve_1.mp4"):
-        assert [p for p, name in cloud.calls if name == v] == ["sam3d", "gvhmr"]
-    assert cloud.given == [([[1.0, 2, 3, 11]], 24)] * 4
     assert [g.name for g in got] == ["gs_joints.npy"] * 2 and "24mm" in got[0].parent.name
-    assert [np.load(g)[0, 0, 0] for g in got] == [2 * n + 100 * n + 600000 for n in (1, 2)]     # カメラ座標のほうを使う
+    for i, g in enumerate(got):
+        assert [p for p, name in cloud.calls if name == f"serve_{i}.mp4"] == ["sam3d", "gvhmr"]
+        gvhmr, sam3d, fps = np.load(g)
+        bones = lambda J: np.linalg.norm(J[:, 1:] - J[:, S.PARENTS[1:]], axis=-1)
+        np.testing.assert_allclose(bones(gvhmr), bones(sam3d))
+        np.testing.assert_allclose(sam3d[0], REST * (i + 1))
+        assert (fps == 60).all()
+    inputs = {part: [x for (p, _), x in zip(cloud.calls, cloud.given) if p == part] for part in ("sam3d", "gvhmr")}
+    assert [x["boxes"] for x in inputs["sam3d"]] == [[[1.0, 2, 3, 11]]] * 2
+    assert [x["boxes"] for x in inputs["gvhmr"]] == [[[5.0, 6, 7, 8]] * 4] * 2
+    assert {x["lens_mm"] for x in cloud.given} == {24}
     cloud.run(cloud.videos[:2], "both", lens=24)
     assert len(cloud.calls) == 4                                        # 済んだものは送らない
     cloud.run(cloud.videos[:2], "both", lens=48)
@@ -354,16 +367,17 @@ def test_both_methods_get_the_same_person_and_lens_and_become_one(cloud, monkeyp
 
 def test_the_second_method_gets_a_box_that_fits_the_body(monkeypatch, tmp_path):
     """GVHMR は枠の大きさから距離を決める。先に済んだ SAM 3D Body の体の表面から、ぴったりの枠を作ること。"""
-    monkeypatch.setattr(reconstruction, "person_boxes", lambda v: np.array([[1.0, 2, 3, 4]] * 8))
     monkeypatch.setattr(reconstruction, "video_info", lambda v: {"width": 1000, "height": 800})
-    assert reconstruction.box_for(Path("x.mp4"), tmp_path, None) == [[1.0, 2, 3, 4]] * 8
+    np.save(tmp_path / "s3_joints.npy", np.repeat(REST[None], 8, 0))
     body = np.array([[-0.4, -0.9, 0], [0.5, 0.8, 0], [0, 0, 0.1]])                      # 6m 先の、高さ 1.7m の体
     np.savez_compressed(tmp_path / "s3_surface.npz", packed=surface.pack(np.repeat((body * 1e4).round()[None], 8, 0)), faces=np.zeros((1, 3), np.uint16))
     np.save(tmp_path / "s3_cam_t.npy", np.repeat([[0.0, 0, 6]], 8, 0))
     f = np.hypot(1000, 800) / 6                                                         # 6m 先の 1m が何 px か
     room = 0.015 * 1.7 * f
     want = [500 - 0.4 * f - room, 400 - 0.9 * f - room, 500 + 0.5 * f + room, 400 + 0.8 * f + room]
-    np.testing.assert_allclose(reconstruction.box_for(Path("x.mp4"), tmp_path, None), [want] * 8, atol=0.1)
+    got = reconstruction.inputs_for("gvhmr", Path("x.mp4"), tmp_path, None)
+    np.testing.assert_allclose(got["boxes"], [want] * 8, atol=0.1)
+    np.testing.assert_allclose(got["skeleton"], REST)
 
 
 def test_a_failed_video_is_the_only_one_redone(cloud, monkeypatch):
@@ -401,13 +415,12 @@ def test_a_serve_is_recorded_with_its_video_like_a_stroke(tmp_path, monkeypatch)
     assert ses["lens_mm"] == 24 and records.made_from(mark_of(videos[1]), tmp_path / "store") == [("s01", "2026-12-24")]
 
 
-@pytest.mark.parametrize("name, shot, heard", [("s3_joints.npy", 30.0, 3.41), ("gv_joints.npy", 30.0, 3.41), ("s3_joints.npy", 240.0, None)])
+@pytest.mark.parametrize("name, shot, heard", [("s3_joints.npy", 30.0, 3.41), ("gs_joints.npy", 30.0, 3.41), ("s3_joints.npy", 240.0, None)])
 def test_the_hit_sound_decides_the_contact_of_a_single_serve(tmp_path, monkeypatch, name, shot, heard):
     """音が届くまでの距離は、カメラから見た位置で測る。スロー撮影の動画では、音もゆっくりなので使わない。"""
     asked, joints = [], tmp_path / name
     J = synth_serve(fps=30)[0]
-    np.save(joints, J)
-    np.save(joints if name[:2] == "s3" else tmp_path / "gv_cam_joints.npy", J - J[:, :1] + [0, 3, 4])
+    np.save(joints, J - J[:, :1] + [0, 3, 4])
     monkeypatch.setattr(records, "video_info", lambda p: {"fps": 30.0})
     monkeypatch.setattr(records, "hit_near", lambda video, at, away: asked.append((at, away)) or 3.41)
     got = records._heard(tmp_path / "serve.mp4", joints, shot, "tennis_serve")
@@ -418,7 +431,7 @@ def test_the_hit_sound_decides_the_contact_of_a_single_serve(tmp_path, monkeypat
 def test_a_recut_video_with_the_same_name_is_not_mistaken_for_the_old_one(cloud):
     cloud.run(cloud.videos)
     cloud.videos[0].write_bytes(b"y" * 9)
-    assert np.load(cloud.run(cloud.videos)[0])[0, 0, 0] == 9
+    assert np.load(cloud.run(cloud.videos)[0])[0, S.PELVIS, 1] == pytest.approx(9 * REST[S.PELVIS, 1])
 
 
 @pytest.mark.parametrize("info, fps, word", [({"seconds": 360.0, "fps": 60.0}, 60.0, "360 秒"),

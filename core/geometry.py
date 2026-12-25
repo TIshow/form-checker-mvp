@@ -10,6 +10,15 @@ def unit(v: np.ndarray) -> np.ndarray:
     return v / (np.linalg.norm(v, axis=-1, keepdims=True) + 1e-9)
 
 
+def rotation(w: np.ndarray) -> np.ndarray:
+    """回る軸の向き×角度 [rad] (..., 3) から、回転の行列 (..., 3, 3) へ。"""
+    t = np.linalg.norm(w, axis=-1)[..., None, None]
+    x, y, z = np.moveaxis(w / np.maximum(t[..., 0], 1e-12), -1, 0)
+    o = np.zeros_like(x)
+    k = np.stack([o, -z, y, z, o, -x, -y, x, o], -1).reshape(*w.shape, 3)
+    return np.eye(3) + np.sin(t) * k + (1 - np.cos(t)) * k @ k
+
+
 def joint_angle(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> np.ndarray:
     """b を頂点とする a-b-c の3D角度 [deg]。各引数は (F,3)。180=まっすぐ。"""
     cos = np.sum(unit(a - b) * unit(c - b), axis=-1).clip(-1.0, 1.0)

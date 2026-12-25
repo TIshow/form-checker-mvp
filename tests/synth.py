@@ -127,10 +127,10 @@ def _bend(a, c, length, pole):
 
 def synth_stroke(kind: str = "forehand", hand: str = "right", camera: str = "behind", fps: float = 60.0,
                  contact: float = 1.21, dur: float = 1.9, turn_deg: float = 80.0,
-                 lean_net: float = 12.0, lean_ball: float = -7.0, sam3d: bool = True):
+                 lean_net: float = 12.0, lean_ball: float = -7.0, up: int = -1):
     """片手フォア・両手バックを模した (関節列, 答え) を返す。答えは打点の瞬間の正確な値。
 
-    座標はカメラ基準。`sam3d=True` は上が -Y（SAM 3D Body）、False は上が +Y（GVHMR）。
+    カメラから見た座標で、上は -Y（`up=-1`。復元の結果と同じ）。`up=1` なら、上が +Y の座標。
     """
     side = 1.0 if (kind == "forehand") == (hand == "right") else -1.0       # 打つ側。本人の右が +1
     hit, other = (0, 1) if hand == "right" else (1, 0)                      # SIDED は (右, 左) の順
@@ -172,10 +172,9 @@ def synth_stroke(kind: str = "forehand", hand: str = "right", camera: str = "beh
         return P
 
     (rx, rz), (dx, dz) = CAMERAS[camera]
-    sg = 1.0 if sam3d else -1.0
 
     def shoot(P):
-        return np.stack([sg * (rx * P[..., 0] + rz * P[..., 2]), -sg * P[..., 1], dx * P[..., 0] + dz * P[..., 2]], -1)
+        return np.stack([-up * (rx * P[..., 0] + rz * P[..., 2]), up * P[..., 1], dx * P[..., 0] + dz * P[..., 2]], -1)
 
     J = np.stack([shoot(pose(i / fps)) for i in range(int(dur * fps))])
     at = pose(contact)

@@ -29,7 +29,7 @@ import imageio_ffmpeg
 import numpy as np
 from PIL import Image, ImageDraw
 
-from core.geometry import focal_px
+from core.geometry import focal_px, rotation
 from pipeline.people import IX, follow, read_poses
 from pipeline.video import ffmpeg
 
@@ -113,14 +113,6 @@ def pictures(video: Path, rate: float, start: float, end: float | None, contact:
 
 
 # ---- カメラの動き -----------------------------------------------------------------
-def turn(w: np.ndarray) -> np.ndarray:
-    """回転ベクトル [rad] から行列へ。"""
-    t = np.linalg.norm(w)
-    x, y, z = w / (t or 1)
-    k = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
-    return np.eye(3) + np.sin(t) * k + (1 - np.cos(t)) * k @ k
-
-
 def lens_matrix(focal: float, size: tuple[int, int]) -> np.ndarray:
     return np.array([[focal, 0, size[0] / 2], [0, focal, size[1] / 2], [0, 0, 1.0]])
 
@@ -171,7 +163,7 @@ def _solve(pairs: np.ndarray, w: np.ndarray, focal: float, size: tuple[int, int]
     ray = np.c_[(pairs[:, :2] - np.array(size) / 2) / focal, np.ones(len(pairs))]
 
     def off(w: np.ndarray) -> np.ndarray:
-        s = ray @ turn(w).T
+        s = ray @ rotation(w).T
         return s[:, :2] / s[:, 2:] * focal + np.array(size) / 2 - pairs[:, 2:]
 
     keep = np.ones(len(pairs), bool)
@@ -212,7 +204,7 @@ def follow_camera(F: np.ndarray, focal: float | None = None) -> dict | None:
             dx, dy = path[i] - path[middle]
             w = np.array([-dy / guess, dx / guess, 0])
             for _ in range(2):                              # 1回目は粗く、2回目は近いところから
-                found = _match(F[middle], F[i], K @ turn(w) @ np.linalg.inv(K))
+                found = _match(F[middle], F[i], K @ rotation(w) @ np.linalg.inv(K))
                 if len(found) < ENOUGH:
                     raise SystemExit("カメラの動きが大きいか、背景に模様が少ないので、止められません。動きの小さいところだけに切ってください（--start と --end）")
                 w = _solve(found, w, guess, size)[0]
@@ -244,13 +236,13 @@ def still_view(turns: np.ndarray, focal: float, size: tuple[int, int]) -> tuple[
     """
     K = lens_matrix(focal, size)
     corners = np.array([[0, 0, 1], [size[0], 0, 1], [0, size[1], 1], [*size, 1.0]]) @ np.linalg.inv(K).T
-    seen = np.concatenate([corners @ turn(w) for w in turns])       # 基準のコマから見た、画面の四隅の向き
+    seen = np.concatenate([corners @ rotation(w) for w in turns])       # 基準のコマから見た、画面の四隅の向き
     flat = seen[:, :2] / seen[:, 2:]
     x, y = (flat.max(0) + flat.min(0)) / 2
-    aim = turn(np.array([-np.arctan(y), np.arctan(x), 0]))          # 真ん中を向く
+    aim = rotation(np.array([-np.arctan(y), np.arctan(x), 0]))          # 真ん中を向く
     now = seen @ aim
     wide = tuple(int(np.ceil(v)) // 2 * 4 for v in np.abs(now[:, :2] / now[:, 2:]).max(0) * focal)
-    return wide, [K @ turn(w) @ aim @ np.linalg.inv(lens_matrix(focal, wide)) for w in turns]
+    return wide, [K @ rotation(w) @ aim @ np.linalg.inv(lens_matrix(focal, wide)) for w in turns]
 
 
 # ---- 書き出す ---------------------------------------------------------------------

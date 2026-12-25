@@ -3,6 +3,8 @@
  * 比較ページ（compare.html）と、生徒に渡すレポート（report.html）が共有する。見出しと見た目は、各ページで決める。
  */
 export const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+/** 骨格の出どころ。CC BY 4.0 の条件なので、GVHMR を使った結果を出すページから消さないこと（core/body.py） */
+export const credit = (method) => (method.includes("GVHMR") ? `骨格の基準に <a href="https://smpl-x.is.tue.mpg.de/bodylicense.html">SMPL-X Body</a>（courtesy of the Max Planck Institute for Intelligent Systems、<a href="https://creativecommons.org/licenses/by/4.0/deed.ja">CC BY 4.0</a>）を、本人の体に合わせて変えて使っています。` : "");
 export const day = (s) => { const [y, m, d] = s.split("-"); return `${+y}年${+m}月${+d}日`; };
 
 /** 裏づけの論文。無ければ空 */

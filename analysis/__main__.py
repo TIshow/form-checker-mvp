@@ -1,6 +1,6 @@
 """コマンドラインから解析する。
 
-    python -m analysis --joints gv_joints.npy --fps 120
+    python -m analysis --joints gs_joints.npy --fps 60
     python -m analysis --joints out/joints.npy --fps 60 --domain golf_swing
     python -m analysis --list
 
@@ -20,7 +20,7 @@ import domains
 
 def main() -> None:
     p = argparse.ArgumentParser(description="3D関節データの解析とフィードバック生成")
-    p.add_argument("--joints", default="gv_joints.npy")
+    p.add_argument("--joints", default="gs_joints.npy")
     p.add_argument("--fps", type=float, default=30.0,
                    help="撮影フレームレート。連鎖の順序判定には60以上が必要")
     p.add_argument("--domain", default=domains.DEFAULT,

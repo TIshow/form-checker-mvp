@@ -46,9 +46,7 @@ MAX_MISSING = 0.2
 CHANGED, WITHIN, TOO_FEW, NO_DATA = "changed", "within_noise", "too_few", "no_data"
 
 #: 関節列のファイル名の頭 -> 復元の手法。人に見せる名前で、同じ手法どうしだけを比べるための印でもある
-METHODS = {"gs": "GVHMR + SAM 3D Body", "gv": "GVHMR", "s3": "SAM 3D Body"}
-#: カメラ座標（+Z が奥、上が -Y）で書いてあるもの。GVHMR だけのものは世界座標（上が +Y）
-IN_CAMERA = ("gs", "s3")
+METHODS = {"gs": "GVHMR + SAM 3D Body", "s3": "SAM 3D Body"}
 
 
 def kind_of_file(joints: str | Path) -> str:
@@ -196,12 +194,8 @@ def pose_images(joints: np.ndarray, frames: dict[str, int]) -> dict[str, list]:
     """局面ごとの姿勢を、**撮ったカメラから見た**平面図 (24,2) にする。x は画像の右、y は上 [m]。
 
     体の向きや利き側から視点を推測しない。推測は競技と向きごとに書き分けが要り、
-    間違えると左右が逆の絵になる。使っている2つの復元は、どちらも右手系で +Z が
-    カメラの奥を向くので、上が −Y なら +X が画像の右、上が +Y なら左になる。
-
-    - SAM 3D Body: カメラ座標そのもの
-    - GVHMR: 重力とカメラの視線で座標を決める。固定カメラなら水平の向きが揃う
-      （同じ動画の SAM 3D Body とのずれは、ゴルフ・投球・オペラで中央値 0.6〜2.5°）
+    間違えると左右が逆の絵になる。関節列はカメラから見た座標（右手系で、+Z が奥）なので、
+    上が −Y なら +X が画像の右、上が +Y なら左になる。
 
     別の角度からは描かない。単眼では弱い奥行きの推定を、そのまま見せることになる。
     """

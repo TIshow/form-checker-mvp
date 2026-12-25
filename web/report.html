@@ -83,7 +83,7 @@
 </style>
 <main id="app"><p>読み込み中…</p></main>
 <script type="module">
-import { coachHtml, day, esc } from "./coach.js";
+import { coachHtml, credit, day, esc } from "./coach.js";
 
 const BONES = [[1,0],[2,0],[3,0],[4,1],[5,2],[6,3],[7,4],[8,5],[9,6],[10,7],[11,8],[12,9],[13,9],[14,9],
   [15,12],[16,13],[17,14],[18,16],[19,17],[20,18],[21,19],[22,20],[23,21]];
@@ -179,7 +179,8 @@ function render(d, store, tabs) {
   }
   html.push(`<section><h2>コーチから</h2><textarea id="comment" aria-label="コーチのコメント" placeholder="次回までに意識すること"></textarea><div id="printed"></div></section>`);
   html.push(`<p class="meta">スマホ1台の動画から3Dの姿勢を推定した値です（${esc(d.method)}、${d.fps}fps）。${first ? "数字が大きいほど良い、小さいほど良い、とは限りません。" : "増減が良いか悪いかは、この数字だけでは決まりません。"}
-    ${few ? "1回に5本以上撮ると、変化を判定できます。" : ""}${first ? "次回も同じ場所と高さから撮ってください。カメラの位置が変わると、フォームが同じでも数字が動きます。" : "カメラの位置や高さが前回と違うと、フォームが同じでも数字が動きます。"}</p>`);
+    ${few ? "1回に5本以上撮ると、変化を判定できます。" : ""}${first ? "次回も同じ場所と高さから撮ってください。カメラの位置が変わると、フォームが同じでも数字が動きます。" : "カメラの位置や高さが前回と違うと、フォームが同じでも数字が動きます。"}
+    ${credit(d.method)}</p>`);
   app.innerHTML = html.join("");
 
   const box = document.getElementById("comment"), printed = document.getElementById("printed");

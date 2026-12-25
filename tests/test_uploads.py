@@ -40,13 +40,13 @@ def another(film: bytes, n: int) -> bytes:
 
 
 def cloud_result(kind: str, n: int, camera: str = "side_right", hand: str = "right") -> dict:
-    """クラウドが返すもの。2つの手法の分をまとめて。"""
+    """クラウドが返すもの。2つの手法の分をまとめて。GVHMR の分は、角度の代わりに、関節の位置をそのまま入れる。"""
     J = filmed_serve(FPS) if kind == "overhead" else filmed(kind=kind, camera=camera, hand=hand, fps=FPS)[0]
     J = J + np.random.default_rng(n).normal(0, 0.002, J.shape)
     at = J[:, 0]
     body = {"packed": surface.pack(((skin(J) - at[:, None]) * 1e4).round()), "faces": np.zeros((4, 3), np.uint16)}
     return {"sam3d": {"s3_joints.npy": J, "s3_surface.npz": body, "s3_cam_t.npy": at, "s3_boxes.npy": np.array([[0, 0, *SIZE]] * len(J), float)},
-            "gvhmr": {"gv_cam_joints.npy": J, "gv_joints.npy": J * [1, -1, -1]}}
+            "gvhmr": {"gv_pose.npz": {"joints": J}}}
 
 
 @pytest.fixture
@@ -75,8 +75,9 @@ def desk(film, monkeypatch, tmp_path):
 
     @contextmanager
     def cloud(parts):
-        def send(part, video, boxes, lens):
+        def send(part, video, inputs):
             sent.append((video.stem, part))
+            assert ("skeleton" in inputs) == (part == "gvhmr") and inputs["boxes"]
             if video.stem in broken:
                 raise ConnectionError("切れた")
             about = json.loads(video.with_name("about.json").read_text()) if video.with_name("about.json").exists() else {}
@@ -91,6 +92,7 @@ def desk(film, monkeypatch, tmp_path):
 
     monkeypatch.setattr(strokes, "cut", cut)
     monkeypatch.setattr(reconstruction, "cloud", cloud)
+    monkeypatch.setattr(reconstruction, "place", lambda joints: joints)
     monkeypatch.setattr(reconstruction, "person_boxes", lambda v: np.zeros((1, 4)))
 
     def put(name, n=0):
