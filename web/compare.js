@@ -3,11 +3,13 @@
  *
  *     compare.html?set=forehand   web/data/compare/forehand/ を見せる（アップロードの画面か、tools/compare_lesson.py が作る）
  *
- * 左の枠（slots[0]）は本人の打球。右の枠は、お手本か、本人のほかの打球で、並べる相手がいないときは無い。
- * 本人の打球は番号 i を持つ。
+ * 左の枠（slots[0]）は本人の1本（打球や投球）。右の枠は、お手本か、本人のほかの1本で、並べる相手がいないときは無い。
+ * 本人のものは番号 i を持つ。
  *
  * 時間は、局面（ストロークなら、引いたところ・打点・振り終わり）どうしが同時に来るように合わせる。局面の間は比例、
- * 外側は同じ秒数だけ進める。長さを合わせているので、振る速さはこの画面では比べられない。
+ * 外側は同じ秒数だけ進める。長さを合わせているので、動く速さはこの画面では比べられない。
+ *
+ * 揃える瞬間（打点、リリース）は set.key、「打球」「本」のような呼び方は set.one と set.unit に入っている。
  */
 import * as THREE from "three";
 import { BONES, createPane, linkCameras } from "./skeleton.js";
@@ -16,7 +18,7 @@ import { createDrawing } from "./drawing.js";
 import { coachHtml, credit, day, esc } from "./coach.js";
 
 const $ = (id) => document.getElementById(id);
-const COLORS = ["#338ced", "#e76624"];                     // 左（生徒）、右（お手本か、本人のほかの打球）
+const COLORS = ["#338ced", "#e76624"];                     // 左（生徒）、右（お手本か、本人のほかの1本）
 const INKS = [["#ff5a4f", "赤"], ["#ffd23f", "黄"], ["#35d6e6", "水色"], ["#ffffff", "白"]];
 const FOV = 20;                                              // 望遠ぎみにして、手前の手足が大きく見えるのを抑える
 const WRIST = { L: 20, R: 21 }, ELBOW = { L: 18, R: 19 }, PELVIS = 0;
@@ -31,11 +33,11 @@ async function get(url, as = "json") {
 
 // ---- データを読む --------------------------------------------------------------
 async function load(name) {
-  const base = `data/compare/${name}/`;
+  const base = `data/compare/${name}/`, opened = Date.now();                       // 作り直したページに、前の動画が出ないように
   const set = await get(base + "set.json");
   const [faces, arm] = await Promise.all([get(base + "faces.bin", "arrayBuffer"), get(base + "arm.bin", "arrayBuffer")]);
   const clip = (c, more) => ({
-    ...c, ...more, video: `${base}${c.id}.mp4`, thumb: `${base}${c.id}.jpg`,
+    ...c, ...more, video: `${base}${c.id}.mp4?v=${opened}`, thumb: `${base}${c.id}.jpg`,
     /** 3Dを読む。何度呼んでも、読むのは1回。つながらなかったときだけ、次に呼ばれたときに読み直す */
     load() {
       return this.loading ??= (async () => {
@@ -48,17 +50,18 @@ async function load(name) {
   const own = set.mine.clips.map((c, i) => clip(c, { i, wide, name: `${set.mine.label} ${c.label}` }));
   const beside = [...(ref ? ref.clips.map((c) => clip(c, { wide: c.video_w, name: ref.label })) : []), ...(own.length > 1 ? own : [])];
   return {
-    ...set, heading: `${set.title}　${set.mine.label}${ref ? ` × ${ref.label}` : own.length > 1 ? "の打球を見比べる" : "の打球"}`,
-    sub: `${day(set.date)}、${set.view}から撮影、${set.mine.clips.length}本`,
+    ...set, heading: `${set.title}　${set.mine.label}${ref ? ` × ${ref.label}` : own.length > 1 ? `の${set.one}を見比べる` : `の${set.one}`}`,
+    sub: `${day(set.date)}、${set.view}から撮影、${set.mine.clips.length}${set.unit}`,
     slots: [own, ...(beside.length ? [beside] : [])].map((clips) => ({ clips })),
     surface: { faces: new Uint16Array(faces), arm: new Uint8Array(arm) },
     gap: way && { words, values: set.rows.find((r) => r.key === way) },
     coach: await get(base + "coach.json").catch(() => null),
     about: [`スマホ1台の動画から3Dの体を推定しています（${set.method}）。横に写る動きは映像とよく合いますが、奥行きは弱いので、ほかの向きは目安として見てください。`,
       "映像で止まっている足は、3Dでも止めています。数字は、この処理をする前の値で測っています。",
+      ...(set.mine.clips.some((c) => c.floor) ? ["3Dの床の傾きは、足を置いた場所から見積もったものです。"] : []),
       "体の大きさも映像からの推定で、実際の身長にかかわらず 1.7m 前後になります。高さや距離は、身長の違いを除いて比べた値と考えてください。",
       ...(turned.length ? [`${turned.map((c) => c.label).join("、")}は、反対側から撮った映像です。映像は撮ったまま、3Dは同じ向きに回して並べています。撮った側が違うと、数字にもその分のずれが混ざります。`] : []),
-      ...(beside.length ? [`${set.phases.length}つの場面（${set.phases.map((p) => p.label).join("・")}）が同時に来るように、時間の長さを合わせています。だから、振る速さはこの画面では比べられません。`] : []),
+      ...(beside.length ? [`${set.phases.length}つの場面（${set.phases.map((p) => p.label).join("・")}）が同時に来るように、時間の長さを合わせています。だから、動く速さはこの画面では比べられません。`] : []),
       ...(ref ? [`${ref.label}の映像は、自分で見るためのものです。ほかの人の映像なら、宣伝や有料のサービスには使えません。`] : [])],
   };
 }
@@ -115,22 +118,25 @@ function bodyPane(slot, set) {
   pane.el.style.setProperty("--w", set.scene.body_w);
   const p = createPane(pane.view, slot.color, FOV);
   const surface = createSurface(set.surface.faces, set.surface.arm, slot.color);
-  // 床と影。足が着いているか浮いているかは、影との間で分かる
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(7, 7), new THREE.MeshStandardMaterial({ color: 0x3a4a43, roughness: 1 }));
+  // 床と影。足が着いているか浮いているかは、影との間で分かる。マウンドでは、床ごと傾ける
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(7, 7), new THREE.MeshStandardMaterial({ color: 0x3a4a43, roughness: 1 })), ground = new THREE.Group();
   floor.rotation.x = -Math.PI / 2; floor.position.y = -0.004; floor.receiveShadow = true;
+  ground.add(floor, new THREE.GridHelper(4, 8, 0x333a44, 0x222831));
   const sun = new THREE.DirectionalLight(0xffffff, 2.2), box = sun.shadow.camera;
   sun.position.set(-1.6, 5, 2.6); sun.castShadow = surface.mesh.castShadow = true;
   [box.left, box.right, box.top, box.bottom, box.near, box.far] = [-2, 2, 2, -2, 1, 10];
   sun.shadow.mapSize.set(2048, 2048); sun.shadow.radius = 3; sun.shadow.bias = -0.0008;
   p.renderer.shadowMap.enabled = true; p.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  p.scene.add(surface.mesh, floor, sun, sun.target);
-  const v = new THREE.Vector3(), free = set.scene.body_w / 2 - 0.7;      // 腰が真ん中からこの距離 [m] までは、枠の中を動く
+  p.scene.add(surface.mesh, ground, sun, sun.target);
+  const v = new THREE.Vector3(), free = set.scene.follow ? set.scene.body_w / 2 - 0.7 : Infinity;      // 腰が真ん中からこの距離 [m] までは、枠の中を動く
   return Object.assign(pane, {
     kind: "body", camera: p.camera, controls: p.controls, setOrbit: p.setOrbit, render: p.render,
     /** skin なら体の表面、そうでなければ骨格を出す */
     show(clip, f, skin) {
       const J = clip.joints[f], [x, , z] = J[PELVIS], far = Math.hypot(x, z), over = far > free ? 1 - free / far : 0;
       p.scene.position.set(-x * over, 0, -z * over);           // 走り込みや走り抜けは、床ごとずらして追う。カメラは2人で共有している
+      const [high, tilt] = clip.floor ?? [0, 0];
+      ground.position.y = high; ground.rotation.z = Math.atan(tilt);
       surface.mesh.visible = skin; p.skel.visible = !skin;
       if (skin) surface.setFrame(clip.points, f); else p.setFrame(J);
     },
@@ -179,7 +185,7 @@ function contactMap(set) {
     ${pts.map(label).join("")}</svg>
     <figcaption>打点の位置（cm）。右が${set.gap.words.includes("前") ? "ネット側" : "打つ側"}、縦は足からの高さ</figcaption></figure>`;
   const figure = (clip) => {
-    const J = clip.joints[clip.phases.contact], low = Math.min(...[7, 8, 10, 11].map((j) => J[j][1])), at = (j) => [(J[j][0] - J[PELVIS][0]) * 100 * way, -(J[j][1] - low) * 100];
+    const J = clip.joints[clip.phases[set.key]], low = Math.min(...[7, 8, 10, 11].map((j) => J[j][1])), at = (j) => [(J[j][0] - J[PELVIS][0]) * 100 * way, -(J[j][1] - low) * 100];
     return BONES.map(([a, b]) => { const [p, q] = [at(a), at(b)]; return `<line x1="${p[0].toFixed(1)}" y1="${p[1].toFixed(1)}" x2="${q[0].toFixed(1)}" y2="${q[1].toFixed(1)}" class="stick"/>`; }).join("")
       + `<circle cx="${at(15)[0].toFixed(1)}" cy="${(at(15)[1] - 6).toFixed(1)}" r="8" class="stick"/>`;
   };
@@ -199,11 +205,11 @@ function numbersHtml(set, map) {
       ${!many ? "" : `<div class="strip">${r.mine.map((v, i) => v == null ? "" : `<button data-pick="${i}" aria-pressed="false" style="left:${x(v)}%" data-tip="${esc(own[i].label)} ${show(r, v)}${unit(r)}" aria-label="${esc(own[i].label)} ${show(r, v)}${unit(r)}"><i class="dot"></i></button>`).join("")}
         ${r.ref == null ? "" : `<span style="left:${x(r.ref)}%" data-tip="${esc(ref.label)} ${show(r, r.ref)}${unit(r)}"><i class="gem"></i></span>`}</div><span class="val range">${range}</span>`}<span data-row="${esc(r.key)}" data-slot="0"></span><span data-row="${esc(r.key)}" data-slot="1"></span></div>`;
   }).join("");
-  const table = !many ? "" : `<details><summary>1本ずつの数字を表で見る</summary><div class="scroll"><table><thead><tr><th>項目</th>${own.map((c) => `<th>${esc(c.label)}</th>`).join("")}${ref ? `<th>${esc(ref.label)}</th>` : ""}</tr></thead><tbody>
+  const table = !many ? "" : `<details><summary>1${set.unit}ずつの数字を表で見る</summary><div class="scroll"><table><thead><tr><th>項目</th>${own.map((c) => `<th>${esc(c.label)}</th>`).join("")}${ref ? `<th>${esc(ref.label)}</th>` : ""}</tr></thead><tbody>
     ${set.rows.map((r) => `<tr><th scope="row">${esc(r.label)}${r.unit ? `（${esc(r.unit)}）` : ""}</th>${r.mine.map((v) => `<td>${show(r, v)}</td>`).join("")}${ref ? `<td>${show(r, r.ref)}</td>` : ""}</tr>`).join("")}</tbody></table></div></details>`;
   return { val, html: `<h2>${set.slots.length > 1 ? "数字で比べる" : "測った数字"}</h2>
-    ${!many ? "" : `<p class="legend"><span><i class="dot"></i>${esc(set.mine.label)}（1本ずつ。押すと、その1本に切り替わります）</span><span id="ring"><i class="dot beside"></i>右に並べている1本</span>${ref ? `<span><i class="gem"></i>${esc(ref.label)}（1本だけの値。平均でも正解でもありません）</span>` : ""}</p>`}
-    <div class="split">${map?.html ?? ""}<div class="rows${many ? "" : " few"}"><div class="row head"><span></span>${many ? `<span></span><span class="val range">${own.length}本の幅</span>` : ""}<span class="val" data-head="0"></span><span class="val" data-head="1"></span></div>${rows}</div></div>${table}` };
+    ${!many ? "" : `<p class="legend"><span><i class="dot"></i>${esc(set.mine.label)}（1${set.unit}ずつ。押すと、その1${set.unit}に切り替わります）</span><span id="ring"><i class="dot beside"></i>右に並べている1${set.unit}</span>${ref ? `<span><i class="gem"></i>${esc(ref.label)}（1${set.unit}だけの値。平均でも正解でもありません）</span>` : ""}</p>`}
+    <div class="split">${map?.html ?? ""}<div class="rows${many ? "" : " few"}"><div class="row head"><span></span>${many ? `<span></span><span class="val range">${own.length}${set.unit}の幅</span>` : ""}<span class="val" data-head="0"></span><span class="val" data-head="1"></span></div>${rows}</div></div>${table}` };
 }
 
 // ---- 全体 ---------------------------------------------------------------------
@@ -288,7 +294,7 @@ async function main() {
   }
 
   // ---- 映像と3Dの上に重ねる線 ----
-  const gapAt = (s) => set.gap && s.f === s.clip.phases.contact && valueOf(set.gap.values, s.clip);
+  const gapAt = (s) => set.gap && s.f === s.clip.phases[set.key] && valueOf(set.gap.values, s.clip);
   function overlay(s, p) {
     const line = (a, b, cls, color) => `<line x1="${a[0].toFixed(1)}" y1="${a[1].toFixed(1)}" x2="${b[0].toFixed(1)}" y2="${b[1].toFixed(1)}" class="${cls}"${color ? ` style="stroke:${color}"` : ""}/>`;
     let out = "";
@@ -319,8 +325,8 @@ async function main() {
   // ---- コマを動かす ----
   const inside = (s, f) => Math.max(0, Math.min(s.clip.frames - 1, Math.round(f)));
   const moment = (s) => {
-    const d = (s.f - s.clip.phases.contact) / s.clip.fps;
-    return d ? `打点の ${Math.abs(d).toFixed(2)}秒${d < 0 ? "前" : "後"}` : "";
+    const d = (s.f - s.clip.phases[set.key]) / s.clip.fps;
+    return d ? `${phaseLabel[set.key]}の ${Math.abs(d).toFixed(2)}秒${d < 0 ? "前" : "後"}` : "";
   };
   function refresh() {
     for (const s of slots) for (const p of visible()) if (s.panes.includes(p)) p.show(s.clip, s.f, state.skin);
@@ -395,7 +401,7 @@ async function main() {
       const el = document.createElement("div");
       el.className = "track";
       el.innerHTML = `${state.apart ? `<b><i style="background:${s.color}"></i>${esc(s.clip.name)}</b>` : ""}<div class="rail">
-        ${keys.map((k) => `<i class="${k === "contact" ? "hit" : ""}" style="left:${at(s.clip.phases[k])}"></i>`).join("")}
+        ${keys.map((k) => `<i class="${k === set.key ? "hit" : ""}" style="left:${at(s.clip.phases[k])}"></i>`).join("")}
         <input type="range" min="0" max="${n}" value="${s.f}" aria-label="${esc(s.clip.name)}のコマ"></div>`;
       s.scrub = el.querySelector("input");
       s.scrub.oninput = () => { stop(); move(+s.scrub.value, s); };
@@ -416,7 +422,7 @@ async function main() {
   $("inks").innerHTML = INKS.map(([c, t], i) => `<button class="ink" data-ink="${c}" aria-label="${t}" aria-pressed="${i === 0}"><i style="background:${c}"></i></button>`).join("");
   $("numbers").innerHTML = numbers.html; $("numbers").hidden = false;
   if (set.coach) $("coach").innerHTML = `<h2>AIレポート</h2><p class="by">測った数字と論文だけを渡して、AIに書かせた文章です。最後はコーチが確かめてください。</p>${coachHtml(set.coach, (list) => list.length ? `<div class="see">${list.map((s) =>
-    `<button data-stroke="${s.stroke}" data-phase="${esc(s.phase)}">${s.stroke}本目の${esc(phaseLabel[s.phase])}を見る</button>`).join("")}</div>` : "")}`;
+    `<button data-stroke="${s.stroke}" data-phase="${esc(s.phase)}">${s.stroke}${set.unit}目の${esc(phaseLabel[s.phase])}を見る</button>`).join("")}</div>` : "")}`;
   else $("coach").innerHTML = `<h2>AIレポート</h2><p class="mute">直すところと練習メニューは、まだ付いていません。はじめに1回だけ準備をすると、付けられます（README の「レッスンで使う」）。<br><code>python tools/coach.py --compare ${esc(name)}</code></p>`;
   $("coach").hidden = false;
 
@@ -461,7 +467,7 @@ async function main() {
   choose();
   setMode(state.mode);
   lookFrom(0);
-  jump("contact");
+  jump(set.key);
   new ResizeObserver(layout).observe($("stage"));
   addEventListener("resize", layout);
 
@@ -488,7 +494,7 @@ async function main() {
   }
   requestAnimationFrame(tick);
 
-  // 残りの打球は、見ている間に読んでおく。選んだときにすぐ出る
+  // 残りは、見ている間に読んでおく。選んだときにすぐ出る
   for (const c of mine.clips) await c.load().then(() => mine.video.prepare(c), () => {});       // 読めなければ、選んだときに読み直す
 }
 

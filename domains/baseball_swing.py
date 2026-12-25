@@ -45,7 +45,9 @@ class BaseballSwing(NotImplementedDomain):
                 "lead_knee_at_contact_deg", "head_move_cm", "hand_speed_max_mps")
     plot_phases = ("foot_plant", "contact")
     views = {"side": "横（胸が見える側）", "pitcher": "投手側", "catcher": "捕手側"}
-    side_key = "lead_side"
+    side_key, side_label = "lead_side", "投手側の足"
+    key_phase = "contact"
+    one, target = "スイング", "投手側"
     #: 体全体の位置の揺れ（10cmほど）が、そのまま移動や速さに化ける量（issue 021）
     unreliable_by_method = {"SAM 3D Body": ("stride_ratio", "head_move_cm", "hand_speed_max_mps")}
     report_phases = ("stance", "foot_plant", "contact", "finish")
@@ -119,7 +121,6 @@ class BaseballSwing(NotImplementedDomain):
     def measure(self, kin: Kinematics, phases: dict[str, int]) -> dict:
         lift, plant, contact = phases["lift"], phases["foot_plant"], phases["contact"]
         fps = kin.fps
-        body_h = kin.body_height_proxy()
         lo_s, hi_s = self.PLANT_TO_CONTACT_S
         gap_s = (contact - plant) / fps
         separated = lo_s <= gap_s <= hi_s
@@ -148,7 +149,7 @@ class BaseballSwing(NotImplementedDomain):
             "n_frames": kin.F,
             "phases": phases,
             "stride_m": stride if separated else nan,
-            "stride_ratio": (float(stride / body_h) if separated and body_h > 0 else nan),
+            "stride_ratio": float(stride / kin.stature()) if separated else nan,
             "hip_shoulder_separation_deg": float(xf[plant]) if separated else nan,
             "hip_shoulder_separation_max_deg": (float(xf[plant:contact + 1].max())
                                                 if separated else nan),

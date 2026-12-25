@@ -37,6 +37,7 @@ from urllib.parse import unquote, urlsplit
 WEB = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(WEB.parent))
 
+from domains.sports import SPORTS  # noqa: E402
 from pipeline import uploads  # noqa: E402
 
 RANGE_RE = re.compile(r"bytes=(\d*)-(\d*)")
@@ -47,8 +48,9 @@ SHOWN = re.compile(r"/uploads/([\w-]+/(?:poster\.jpg|clips/(?:cards/)?\w+\.mp4))
 
 def _upload(job: dict) -> dict:
     """入れた動画の、一覧での見せ方。"""
-    now = {"find": "打球を探しています", "build": "3Dにして解析しています"}.get(job["running"]) or ("途中で止まりました" if job["error"] else
-          {"ready": "撮り方を選ぶところです", "found": "打球を選ぶところです", "done": "打球を選び直せます"}[job["state"]])
+    one = SPORTS[job["sport"]].one if "sport" in job else "動作"
+    now = {"find": f"{one}を探しています", "build": "3Dにして解析しています"}.get(job["running"]) or ("途中で止まりました" if job["error"] else
+          {"ready": "撮り方を選ぶところです", "found": f"{one}を選ぶところです", "done": f"{one}を選び直せます"}[job["state"]])
     who = f"生徒 {job['student']}　{job['date']}　" if "student" in job else ""
     return {"group": "解析が済んだ動画" if job["state"] == "done" and not job["running"] else "途中の動画", "title": job["name"], "sub": who + now,
             "href": f"upload.html?id={job['id']}", "thumb": f"uploads/{job['id']}/poster.jpg"}
@@ -63,10 +65,10 @@ def pages(data: pathlib.Path, jobs: list[dict] = ()) -> list[dict]:
     films = [_upload(j) for j in jobs]
     out = [f for f in films if f["group"] == "途中の動画"]
     for p, s in sorted(found("compare/*/set.json"), key=lambda x: x[1]["date"], reverse=True):
-        what = f"{s['ref']['label']}と並べる" if s["ref"] else "本人の打球を並べる" if len(s["mine"]["clips"]) > 1 else "1本を見る"
+        what = f"{s['ref']['label']}と並べる" if s["ref"] else f"本人の{s['one']}を並べる" if len(s["mine"]["clips"]) > 1 else f"1{s['unit']}を見る"
         out.append({"group": "見比べる", "title": f"{s['title']}　{what}",
                     "href": f"compare.html?set={p.parent.name}",
-                    "sub": f"生徒 {s['student']}　{s['date']}　{len(s['mine']['clips'])}本　{s['view']}から",
+                    "sub": f"生徒 {s['student']}　{s['date']}　{len(s['mine']['clips'])}{s['unit']}　{s['view']}から",
                     "thumb": f"data/compare/{p.parent.name}/{s['mine']['clips'][0]['id']}.jpg"})
     reports = [(p.parent.name, i, r) for p, d in found("lessons/*/report.json") for i, r in enumerate(d["reports"])]
     reports.sort(key=lambda x: x[2]["after"]["date"], reverse=True)

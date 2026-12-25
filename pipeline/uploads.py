@@ -1,8 +1,10 @@
 """アップロードの画面（`web/upload.html`）の裏側。入れた動画1本につき、フォルダを1つ作る（`uploads/<印>/`）。
 
-    ready   動画が入った       → find   打球を見つけて切り出す。この Mac の中だけで動く
-    found   打球を選ぶところ   → build  選んだ打球を3Dにして記録し、比べるページとレポートを作る。ここで初めてクラウドに送る
-    done    できた             → build  打球を選び直す
+    ready   動画が入った           → find   打球や投球を見つけて切り出す。この Mac の中だけで動く
+    found   使うものを選ぶところ   → build  選んだものを3Dにして記録し、比べるページとレポートを作る。ここで初めてクラウドに送る
+    done    できた                 → build  選び直す
+
+どのスポーツの動画かは、撮り方と一緒に画面で選ぶ（`domains/sports.py`）。下の説明では、投球のことも「打球」と書く。
 
 find と build は別のプロセスで動かす（`python -m pipeline.uploads <フォルダ> build`）。画面を閉じても、サーバーを
 入れ直しても止まらない。状態は、済んだときにだけ進める。だから失敗しても途中で止めても、1つ前のところからやり直せる。
@@ -32,6 +34,7 @@ from pathlib import Path
 
 import domains
 from analysis import lesson_coach, progress
+from domains.sports import SPORT_OF, SPORTS, VIEWS
 from pipeline import people, reconstruction, records, report, side_by_side, strokes
 from pipeline.files import LESSONS, OUTPUT, PAGES, ROOT, UPLOADS, digest, write_json
 from pipeline.video import LENS_MM, describe, ffmpeg
@@ -110,7 +113,7 @@ def create(name: str, stream, size: int) -> dict:
         if not (old / "job.json").exists() and old.stat().st_mtime < time.time() - 86400:
             shutil.rmtree(old)
     if size > MAX_BYTES or shutil.disk_usage(UPLOADS).free < 2 * size + 10**9:
-        raise SystemExit("動画が大きすぎるか、Mac の空き容量が足りません。打球のところだけに切ってから入れてください")
+        raise SystemExit("動画が大きすぎるか、Mac の空き容量が足りません。見たいところだけに切ってから入れてください")
     folder = UPLOADS / f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
     folder.mkdir()
     try:
@@ -154,17 +157,21 @@ def choices() -> dict:
     """画面の選択肢。"""
     students: dict[str, dict] = {}
     for folder in sorted(LESSONS.glob("[!.]*/")):
-        seen = [r for r in records.recorded(folder.name, LESSONS) if r[1] in records.STROKES]
+        seen = [r for r in records.recorded(folder.name, LESSONS) if r[1] in SPORT_OF]
         if seen:
             day, stroke, view = seen[-1]
-            side = records.load(folder.name, day, stroke, view, LESSONS)["swings"][0]["metrics"]["racket_side"]
-            students[folder.name] = {"id": folder.name, "last": day, "view": view, "hand": "right" if side == "R" else "left"}
+            side = records.load(folder.name, day, stroke, view, LESSONS)["swings"][0]["metrics"][domains.get(stroke).side_key]
+            students[folder.name] = {"id": folder.name, "last": day, "sport": SPORT_OF[stroke], "view": view, "hand": "right" if side == "R" else "left"}
     for job in listing():                           # まだ記録していない生徒も、次の動画で選べるように
         if "student" in job:
-            students.setdefault(job["student"], {"id": job["student"], "last": job["date"], "view": job["view"], "hand": job["hand"]})
+            students.setdefault(job["student"], {"id": job["student"], "last": job["date"], "sport": job["sport"], "view": job["view"], "hand": job["hand"]})
     numbers = [int(s[1:]) for s in students if re.fullmatch(r"s\d{1,6}", s)]
     return {"students": sorted(students.values(), key=lambda s: s["last"], reverse=True), "next": f"s{max(numbers, default=0) + 1:02d}",
-            "themes": {v: {name: [[k, domains.get(name).metric_labels[k][0]] for k in _themes(name, v)] for name in records.strokes_from(v)} for v in strokes.VIEWS},
+            "sports": {name: {"label": s.label, "one": s.one, "unit": s.unit, "sound": s.by_sound,
+                              "kinds": {k: {"label": kind.label, "domain": kind.domain, "seconds": kind.before + kind.after} for k, kind in s.kinds.items()}}
+                       for name, s in SPORTS.items()},
+            "themes": {v: {name: [[k, domains.get(name).metric_labels[k][0]] for k in _themes(name, v)] for s in SPORTS.values() for name in s.measurable(v)}
+                       for v in VIEWS},
             "references": [{"id": k, **{f: r[f] for f in ("label", "domain", "view", "hand")}} for k, r in side_by_side.references(OUTPUT).items()],
             "ai": importlib.util.find_spec("anthropic") is not None, "max": MAX_PICKS}
 
@@ -174,22 +181,24 @@ def _themes(stroke: str, view: str) -> list[str]:
 
 
 def _to_find(asked: dict) -> dict:
-    day, lens = date.fromisoformat(asked["date"]), float(asked.get("lens") or LENS_MM)
-    if asked["view"] not in strokes.VIEWS or asked["hand"] not in ("right", "left") or lens not in (LENS_MM, 2 * LENS_MM):
+    day, lens = date.fromisoformat(asked["date"]), asked.get("lens", LENS_MM)
+    lens = lens and float(lens)                     # 望遠か、分からないときは None
+    if (asked["sport"] not in SPORTS or asked["view"] not in VIEWS or asked["hand"] not in ("right", "left")
+            or lens not in (LENS_MM, 2 * LENS_MM, None)):
         raise ValueError("撮り方")
     if day > date.today():
         raise SystemExit("撮った日が、今日より先になっています")
-    return {"student": records.safe(asked["student"]), "date": day.isoformat(), "view": asked["view"], "hand": asked["hand"],
-            "lens": lens, "keen": bool(asked.get("keen"))}
+    return {"student": records.safe(asked["student"]), "date": day.isoformat(), "sport": asked["sport"], "view": asked["view"],
+            "hand": asked["hand"], "lens": lens, "keen": bool(asked.get("keen"))}
 
 
 def _to_build(job: Job, asked: dict) -> dict:
     picks, refs, theme = sorted(set(map(int, asked["picks"]))), dict(asked.get("references") or {}), asked.get("theme") or None
     usable = {c["no"] for c in job["strokes"] if c["clip"]}
     if not picks or len(picks) > MAX_PICKS or not usable.issuperset(picks):
-        raise SystemExit(f"打球を1本から{MAX_PICKS}本まで選んでください")
+        raise SystemExit(f"1つから{MAX_PICKS}までの間で選んでください")
     known = side_by_side.references(OUTPUT)
-    themes = {k for stroke in records.strokes_from(job["view"]) for k in _themes(stroke, job["view"])}
+    themes = {k for stroke in SPORTS[job["sport"]].measurable(job["view"]) for k in _themes(stroke, job["view"])}
     if any(known.get(r, {}).get("domain") != stroke for stroke, r in refs.items()) or (theme and theme not in themes):
         raise ValueError("お手本かテーマ")
     return {"choice": {"picks": picks, "references": refs, "theme": theme, "ai": bool(asked.get("ai")), "about": str(asked.get("about") or "")[:300]}}
@@ -286,14 +295,15 @@ def find(job: Job) -> dict:
     """打球を見つけて切り出し、一覧で動かす小さな動画も作る。"""
     new, clips = job.folder / "clips.new", job.folder / "clips"
     shutil.rmtree(new, ignore_errors=True)
-    res = strokes.cut(job.folder / job["video"], new, job["view"], job["hand"], job["lens"], **(KEEN if job["keen"] else {}), overview=False)
+    res = strokes.cut(job.folder / job["video"], new, job["view"], job["hand"], job["lens"], job["sport"],
+                      **(KEEN if job["keen"] else {}), overview=False)
     (new / "cards").mkdir()
     with ThreadPoolExecutor(4) as pool:
         list(pool.map(lambda c: strokes.preview(new / c["clip"], c, new / "cards" / f"{c['no']:02d}.mp4"), (c for c in res["strokes"] if c["clip"])))
     _unrecord(job.folder)                           # 前の切り出しで、記録したところまで進んで止まっていたら
     shutil.rmtree(clips, ignore_errors=True)
     new.rename(clips)
-    return {"state": "found", "strokes": [{k: c[k] for k in ("no", "kind", "problem", "contact", "clip")} for c in res["strokes"]], "choice": None, "made": []}
+    return {"state": "found", "strokes": [{k: c[k] for k in ("no", "kind", "problem", "at", "clip")} for c in res["strokes"]], "choice": None, "made": []}
 
 
 def build(job: Job) -> dict:
@@ -339,7 +349,7 @@ def _pages(job: Job, notes: list[str]) -> list[dict]:
     打球が抜けて古くなったページも直す。同じ日のほかの動画だけでできたページには、お手本の選び方が違うかもしれないので、触らない。
     """
     out, known, web = [], side_by_side.references(OUTPUT), PAGES / "compare"
-    for stroke in records.STROKES:
+    for stroke in SPORT_OF:                         # ほかのスポーツも見る。スポーツを選び間違えて、探し直したときのため
         folder = _record(job, stroke)
         name = f"{job['student']}-{job['date'].replace('-', '')}-{stroke.split('_')[1]}-{job['view']}"
         ses, page = (json.loads(p.read_text()) if p.exists() else None for p in (folder / "session.json", web / name / "set.json"))
@@ -355,7 +365,7 @@ def _pages(job: Job, notes: list[str]) -> list[dict]:
         try:
             res = make(about and side_by_side.load_reference(about))
         except side_by_side.Mismatch as e:
-            notes.append(f"{e}（本人の打球どうしを並べました）")
+            notes.append(f"{e}（本人の{domains.get(stroke).one}どうしを並べました）")
             res = make(None)
         if ours:
             out.append({"name": name, "stroke": stroke, "title": res["title"], "count": len(res["mine"]["clips"]), "ref": res["ref"] and res["ref"]["label"]})

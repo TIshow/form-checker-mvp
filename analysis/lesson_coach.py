@@ -9,7 +9,7 @@
 
 - 文中の数字が、渡した材料にあるか（自分で計算した数字や、覚えている「基準値」を混ぜない）
 - 裏づけに挙げた研究が、根拠表で tier A / B かつ本文確認のものか
-- 指している打球と場面が、実際にあるか
+- 指している番号（何本目、何球目）と場面が、実際にあるか
 
 助言が正しいかどうかまでは確かめられない。だから画面に「最後はコーチが確かめてください」と出す。
 
@@ -36,7 +36,7 @@ MODEL = "claude-opus-5-6"
 MAX_TOKENS = 16000
 NONE = "none"
 
-SYSTEM = """あなたは、スポーツのコーチの助手です。レッスンで撮った打球の数字を読み、コーチが生徒に渡す文章を日本語で書きます。
+SYSTEM = """あなたは、スポーツのコーチの助手です。レッスンで撮った動作（打球や投球など）の数字を読み、コーチが生徒に渡す文章を日本語で書きます。
 読むのは、専門用語を知らない生徒と、そのコーチです。コーチは、生徒に渡す前に必ず読んで確かめます。
 
 使ってよい材料は、このあとに渡すものだけです。
@@ -52,14 +52,14 @@ SYSTEM = """あなたは、スポーツのコーチの助手です。レッス�
 - いちばん直したいところは1つに絞ります。生徒が一度に意識できるのは1つだからです。
 - 練習は、その1つに直接効くものから順に並べます。道具と場所、手順、回数、できた目安まで、そのまま始められる具体さで書きます。
 - 短い文で、ですます調で書きます。「腰」「手首」のように体の場所で言い、指標の名前だけで済ませません。
-- どの打球のことかを「5本目」のように書き、see に、それを目で確かめられる打球と場面を入れます。
+- どれのことかを、表の見出しのとおりに「5本目」「3球目」のように書き、see に、それを目で確かめられる番号と場面を入れます。
 """
 
 #: 答えの各欄に何を書くか。そのまま JSON Schema の説明になる
 WHAT = {
     "summary": "今日のまとめ。2〜3文。良いところを先に、次に直したいところを書く",
     "main": "いちばん直したいところ。1つだけ",
-    "main.text": "どの打球で、何が起きているか。数字を入れる",
+    "main.text": "何本目（何球目）で、何が起きているか。数字を入れる",
     "main.why": "なぜ、そこから直すのか",
     "strengths": "良いところ。2〜3個。続けてほしいこととして書く",
     "practice": "練習メニュー。2〜3個。いちばん直したいところに効く順",
@@ -67,7 +67,7 @@ WHAT = {
     "practice.steps": "手順。3〜4個",
     "practice.amount": "回数",
     "practice.check": "生徒かコーチがその場で見て分かる、できた目安",
-    "next": "次に撮るとき。何本、どう撮り、どの数字がどうなれば良くなったと言えるか",
+    "next": "次に撮るとき。何本（何球）、どう撮り、どの数字がどうなれば良くなったと言えるか",
     "compared": "お手本と並べて見て分かること。似ているところも、違うところも書く。2〜4個。参考であって、直すべき点とは書かない",
 }
 
@@ -99,15 +99,17 @@ class Material:
 
 
 def _table(m: Material) -> list[str]:
-    head = ["指標", *(f"{i}本目" for i in range(1, m.n + 1)), "平均", "最小〜最大", "最大−最小"] + ([m.ref_label] if m.ref_label else [])
+    # 1回だけなら、平均と幅は出さない。「幅が 0 なので安定している」と読み違えるため
+    spread = ["平均", "最小〜最大", "最大−最小"] if m.n > 1 else []
+    head = ["指標", *(f"{i}{m.domain.unit}目" for i in range(1, m.n + 1)), *spread] + ([m.ref_label] if m.ref_label else [])
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for r in m.rows:
         show = lambda v: "測れない" if v is None else f"{v:.{r['digits']}f}"
         seen = [v for v in r["mine"] if v is not None]
         # 幅は、表に出ている数字どうしの引き算と合わせる。読む人が確かめられる
         lo, hi = (float(show(f(seen))) for f in (min, max))
-        cells = [f"{r['label']}（{r['key']}、{r['unit']}。{r['note']}）", *map(show, r["mine"]), show(sum(seen) / len(seen)),
-                 f"{show(lo)}〜{show(hi)}", show(hi - lo)]
+        cells = [f"{r['label']}（{r['key']}、{r['unit']}。{r['note']}）", *map(show, r["mine"]),
+                 *([show(sum(seen) / len(seen)), f"{show(lo)}〜{show(hi)}", show(hi - lo)] if spread else [])]
         lines.append("| " + " | ".join(cells + ([show(r.get("ref"))] if m.ref_label else [])) + " |")
     return lines
 
@@ -118,7 +120,7 @@ def _change(m: Material) -> list[str]:
         return ["前回の記録は無い。今回が最初。"]
     if not c["comparable"]:
         return ["前回とは比べられない: " + "、".join(c["reasons"])]
-    words = {WITHIN: "普段のばらつきの範囲内", TOO_FEW: "本数が足りず、判定できない", NO_DATA: "測れない本が多く、比べられない"}
+    words = {WITHIN: "普段のばらつきの範囲内", TOO_FEW: "数が足りず、判定できない", NO_DATA: "測れなかったものが多く、比べられない"}
     out = []
     for r in c["rows"]:
         if r["before_mean"] is None or r["after_mean"] is None:
@@ -146,16 +148,16 @@ def prompt(m: Material) -> str:
     phases = "、".join(f"{k}={d.phase_labels[k]}" for k in d.report_phases)
     hand = {"R": "右", "L": "左"}.get(s["swings"][0]["metrics"].get(d.side_key))
     parts = [
-        ("打球", [f"{short(d.label)}、{m.n}本。{short(d.views[s['view']])}から撮影{f'。打つ手は{hand}' if hand else ''}",
-                *([f"コーチから: {m.about}"] if m.about else [])]),
-        ("1本ずつの数字", _table(m)),
+        (d.one, [f"{short(d.label)}、{m.n}{d.unit}。{short(d.views[s['view']])}から撮影{f'。{d.side_label}は{hand}' if hand else ''}",
+                 *([f"コーチから: {m.about}"] if m.about else [])]),
+        (f"1{d.unit}ずつの数字", _table(m)),
         ("前回からの変化", _change(m)),
         ("根拠表", _evidence(m.evidence) or ["まだ無い。evidence はすべて none にする"]),
         ("測り方の限界", [
             f"- スマホ1台の動画から、3Dの姿勢を推定した値（{s['method']}、{s['fps']}fps）。撮った向きに横へ動くものは確かで、奥行きは弱い",
             "- 体の大きさも推定で、実際の身長にかかわらず 1.7m 前後になる。高さや距離の違いに、身長の違いは入っていない",
-            "- 測っていないもの: 握り、ラケットの面、球の高さと速さ、トスの位置、打った球が入ったか、足の向き、回り始める順番やタイミング",
-            *([f"- {m.ref_label} は1本だけの値。その選手の平均でも、正解でもない。時間と速さは比べていない"] if m.ref_label else []),
+            f"- 測っていないもの: {d.not_measured}",
+            *([f"- {m.ref_label} は1{d.unit}だけの値。その選手の平均でも、正解でもない。時間と速さは比べていない"] if m.ref_label else []),
             *([f"- {m.ref_label} は反対側から撮った映像なので、数字にその分のずれが混ざる。小さな違いは書かない"] if m.ref_turned else [])]),
         ("see に使える場面", [phases]),
     ]
@@ -163,7 +165,7 @@ def prompt(m: Material) -> str:
 
 
 def schema(m: Material) -> dict:
-    """答えの形。根拠の id・打球の番号・場面は、あるものしか選べない。"""
+    """答えの形。根拠の id・番号（何本目、何球目）・場面は、あるものしか選べない。"""
     def obj(name: str = "", **fields) -> dict:
         return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False,
                 **({"description": WHAT[name]} if name in WHAT else {})}

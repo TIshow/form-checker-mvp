@@ -97,7 +97,7 @@ def about(video: Path) -> tuple[float, tuple[int, int]]:
 def pictures(video: Path, rate: float, start: float, end: float | None, contact: float | None, shot: float | None) -> tuple[list[int], float]:
     """(使うコマの番号, 1秒に何枚ぶんか)。rate は動画ファイルの、shot は撮ったときの、1秒あたりの枚数。
 
-    contact は打点の時刻で、そのコマを必ず残す。
+    contact は打点（投球なら、リリース）の時刻で、そのコマを必ず残す。
     """
     d = changes(video)
     k, o = repeats(d)

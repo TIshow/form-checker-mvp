@@ -10,8 +10,11 @@ import pytest
 
 import analysis
 import domains
+from core import Kinematics
+from core import skeleton as S
 from domains import base
-from tests.synth import synth_batting, synth_golf, synth_pitch, synth_serve, synth_standing
+from domains.baseball_pitch import pitch_of
+from tests.synth import PITCH_CAMERAS, synth_batting, synth_golf, synth_pitch, synth_serve, synth_standing
 
 
 # --------------------------------------------------------------------------
@@ -119,39 +122,63 @@ def test_golf_takeaway_survives_pause_at_top():
 # --------------------------------------------------------------------------
 # 野球
 # --------------------------------------------------------------------------
-def test_pitch_contact_uses_forward_travel_not_height():
-    """接地を**前進が止まる点**で取ること。マウンドの傾斜があっても動く。
+LANDING = ("stride_pct", "lean_at_contact_deg", "elbow_line_cm", "lead_knee_min_deg")         # 着地のコマに頼る数字
 
-    高さで判定していたときは、踏み出し足が推定した床を突き抜けるため
-    接地が 0.3〜1.4秒ずれ、接地とリリースが同じフレームに潰れた。
-    """
-    J, lift, contact, release, fps = synth_pitch()
+
+@pytest.mark.parametrize("up", [-1, 1])
+@pytest.mark.parametrize("fps", [24.0, 60.0])
+@pytest.mark.parametrize("camera", PITCH_CAMERAS)
+@pytest.mark.parametrize("hand", ["right", "left"])
+def test_a_pitch_gives_the_same_answer_from_every_camera_and_hand(hand, camera, fps, up):
+    J, T = synth_pitch(hand, camera, fps, up=up)
     m, _ = analysis.analyze(J, fps, "baseball_pitch")
     ph = m["phases"]
-    assert abs(ph["foot_contact"] - contact) <= 2, \
-        f"接地 {ph['foot_contact']} が正解 {contact} から離れすぎ"
-    assert ph["foot_contact"] < ph["release"], "接地とリリースが潰れている"
-    assert m["phases_separated"], f"{m['contact_to_release_s']*1000:.0f}ms"
+    assert m["throwing_side"] == T["throwing_side"] and m["phases_separated"]
+    assert (ph["lift"], ph["release"]) == (T["lift"], T["release"]) and ph["foot_contact"] - T["foot_contact"] in (0, 1)
+    assert m["knee_lift_cm"] == pytest.approx(16.3, abs=0.5)
+    if camera in ("side", "back"):
+        assert m["stride_pct"] == pytest.approx(T["stride_cm"] / Kinematics(J, fps).stature(), abs=0.5)
+        assert m["lean_at_contact_deg"] == pytest.approx(T["lean"](ph["foot_contact"] / fps), abs=0.5)
+        assert m["lean_at_release_deg"] == pytest.approx(T["lean"](ph["release"] / fps), abs=0.5)
+        assert m["elbow_line_cm"] == pytest.approx(T["elbow_line_cm"], abs=0.5)
+    else:
+        assert m["lean_side_deg"] == pytest.approx(T["side"], abs=0.5)
 
 
-def test_pitch_contact_survives_a_steeper_mound():
-    """傾斜を倍にしても接地の検出が動くこと（高さ基準なら必ず壊れる）。"""
-    for drop in (0.0, 0.20, 0.40):
-        J, lift, contact, release, fps = synth_pitch(mound_drop=drop)
-        m, _ = analysis.analyze(J, fps, "baseball_pitch")
-        assert abs(m["phases"]["foot_contact"] - contact) <= 2, f"傾斜 {drop}m で失敗"
+@pytest.mark.parametrize("slope", [0.0, 0.2, 0.35])
+def test_the_landing_is_where_the_foot_stops_however_steep_the_mound(slope):
+    """高さで決めていたときは、前足が軸足より低く着くので、着地がリリースまで遅れて1つに潰れた。"""
+    J, T = synth_pitch(slope=slope)
+    m, _ = analysis.analyze(J, 24.0, "baseball_pitch")
+    assert m["phases"]["foot_contact"] - T["foot_contact"] in (0, 1) and m["phases_separated"]
 
 
-def test_pitch_refuses_when_contact_and_release_are_implausible():
-    """接地→リリースが力学的な範囲を外れたら、依存する指標を出さないこと。"""
-    J, lift, contact, release, fps = synth_pitch()
-    # リリースを不自然に遅らせ、接地との間隔を広げる
-    m, _ = analysis.analyze(J[:contact + 40] if len(J) > contact + 40 else J, fps,
-                            "baseball_pitch")
-    bad = analysis.analyze(np.repeat(J[:1], 8, axis=0), fps, "baseball_pitch")[0]
-    assert not bad["phases_separated"]
-    assert np.isnan(bad["stride_ratio"])
-    assert np.isnan(bad["hip_shoulder_separation_deg"])
+def test_a_hand_that_jumps_for_one_frame_is_not_the_release():
+    """1コマだけ手の位置が飛んでも、そこをリリースにしないこと。球を離したあとの、手が遅くなるコマにもしない。"""
+    J, T = synth_pitch(fps=60.0)
+    J[120, [S.R_WRIST, S.R_HAND]] += [0.6, 0, 0]
+    assert analysis.analyze(J, 60.0, "baseball_pitch")[0]["phases"]["release"] == T["release"]
+
+
+def test_a_clip_without_a_landing_gives_no_numbers_that_need_it():
+    J, _ = synth_pitch()
+    m = analysis.analyze(np.repeat(J[:1], 8, axis=0), 24.0, "baseball_pitch")[0]
+    assert not m["phases_separated"] and "着地を取り違えている" in m["phases_note"]
+    assert all(np.isnan(m[k]) for k in LANDING)
+
+
+def test_the_elbow_height_is_left_out_when_the_shoulders_overlap():
+    """肩が重なって見えると、両肩を結ぶ線の向きが決まらない。"""
+    J, T = synth_pitch(fps=60.0)
+    i, both = analysis.analyze(J, 60.0, "baseball_pitch")[0]["phases"]["foot_contact"], [S.L_SHOULDER, S.R_SHOULDER]
+    J[i, both] = J[i, both].mean(0) + np.array([[0.05, 0, 0.17], [-0.05, 0, -0.17]])
+    m = analysis.analyze(J, 60.0, "baseball_pitch")[0]
+    assert np.isnan(m["elbow_line_cm"]) and np.isfinite(m["stride_pct"])
+
+
+def test_a_throw_with_the_other_arm_is_not_recorded_as_a_pitch():
+    J, T = synth_pitch("right")
+    assert pitch_of(J, "right", T["release"]) == "baseball_pitch" and pitch_of(J, "left", T["release"]) is None
 
 
 def test_swing_lead_side_is_the_striding_foot():

@@ -1,6 +1,6 @@
 """アップロードの画面の裏側: 入れた動画が、選んだ打球だけのページとレポートになり、消せば跡が残らないこと。
 
-クラウドと、打球を見つけるところ（macOS の Vision を使う）だけを代わりのものにして、ほかは本物を動かす。
+クラウドと、打球や投球を見つけるところ（macOS の Vision を使う）だけを代わりのものにして、ほかは本物を動かす。
 """
 import io
 import json
@@ -19,10 +19,11 @@ from core import surface
 from pipeline import people, reconstruction, records, side_by_side, strokes, uploads
 from pipeline.files import digest, write_json
 from pipeline.video import describe, ffmpeg
-from tests.synth import filmed, filmed_serve, skin
+from tests.synth import filmed, filmed_pitch, filmed_serve, skin
 
 FPS, SIZE = 30, (320, 180)
-FORE, BACK, SERVE = "forehand", "backhand", "serve"
+FORE, BACK, SERVE, PITCH = "forehand", "backhand", "serve", "pitch"
+DOMAINS = {FORE: "tennis_forehand", BACK: "tennis_backhand", SERVE: "tennis_serve", PITCH: "baseball_pitch"}
 
 
 @pytest.fixture(scope="session")
@@ -34,14 +35,21 @@ def film(tmp_path_factory):
     return out.read_bytes()
 
 
+#: 画面で選ぶ撮り方
+HOW = {"student": "s09", "date": "2026-12-01", "sport": "tennis", "view": "side", "hand": "right"}
+
+
 def another(film: bytes, n: int) -> bytes:
     """見た目は同じで、中身の印だけが違う動画。"""
     return film + struct.pack(">I4sI", 12, b"free", n)
 
 
-def cloud_result(kind: str, n: int, camera: str = "side_right", hand: str = "right") -> dict:
+def cloud_result(kind: str, n: int, camera: str | None = None, hand: str = "right") -> dict:
     """クラウドが返すもの。2つの手法の分をまとめて。GVHMR の分は、角度の代わりに、関節の位置をそのまま入れる。"""
-    J = filmed_serve(FPS) if kind == "overhead" else filmed(kind=kind, camera=camera, hand=hand, fps=FPS)[0]
+    if kind == PITCH:
+        J = filmed_pitch(hand, camera or "side", fps=FPS)[0][30:87]                 # 足を上げたところから、投げ終わりまで
+    else:
+        J = filmed_serve(FPS) if kind == "overhead" else filmed(kind=kind, camera=camera or "side_right", hand=hand, fps=FPS)[0]
     J = J + np.random.default_rng(n).normal(0, 0.002, J.shape)
     at = J[:, 0]
     body = {"packed": surface.pack(((skin(J) - at[:, None]) * 1e4).round()), "faces": np.zeros((4, 3), np.uint16)}
@@ -58,7 +66,7 @@ def desk(film, monkeypatch, tmp_path):
         monkeypatch.setattr(uploads, name, path)
     monkeypatch.setattr(people.Path, "home", lambda: tmp_path / "home")
 
-    def cut(video, out, view, hand, lens, **keen):
+    def cut(video, out, view, hand, lens, sport, **keen):
         """本物の `strokes.cut` の代わり。動画の名前（中身ではない）に、入っている打球が書いてある。"""
         out.mkdir(parents=True)
         mark = strokes.mark_of(video)
@@ -67,9 +75,9 @@ def desk(film, monkeypatch, tmp_path):
             clip = None if kind == "lost" else f"{n:02d}_{kind}.mp4"
             if clip:
                 (out / clip).write_bytes(another(film, int(mark[:6], 16) + n))
-            rows.append({"no": n, "kind": None if kind == "lost" else kind, "problem": None if clip else "画面の端で切れている", "contact": 2.0 * n,
-                         "contact_in_clip": 1.21, "where": [0.5, 0.5], "clip": clip, "window": clip and [0.2, 0, 0.5625, 1]})
-        res = {"video": video.name, "mark": mark, "view": view, "hand": hand, "fps": FPS, "lens_mm": lens, "strokes": rows}
+            rows.append({"no": n, "kind": None if kind == "lost" else kind, "problem": None if clip else "画面の端で切れている", "at": 2.0 * n,
+                         "at_in_clip": 1.67 if kind == PITCH else 1.21, "where": [0.5, 0.5], "clip": clip, "window": clip and [0.2, 0, 0.5625, 1]})
+        res = {"video": video.name, "mark": mark, "sport": sport, "view": view, "hand": hand, "fps": FPS, "lens_mm": lens, "strokes": rows}
         write_json(out / "strokes.json", res)
         return res
 
@@ -108,13 +116,13 @@ def desk(film, monkeypatch, tmp_path):
         job.save(**uploads.work(job, step))
         return uploads.look(job_id)
 
-    def whole(name, n=0, picks=None, date="2026-12-01", **asked):
-        """動画を入れて、見つけて、選んで、できるまで。"""
+    def whole(name, n=0, picks=None, date="2026-12-01", how=None, **asked):
+        """動画を入れて、見つけて、選んで、できるまで。how は、撮り方のうち `HOW` と違うところ。"""
         job_id = put(name, n)
-        found = run(job_id, "find", student="s09", date=date, view="side", hand="right")
+        found = run(job_id, "find", **{**HOW, "date": date, **(how or {})})
         return run(job_id, "build", picks=picks or [c["no"] for c in found["strokes"] if c["clip"]], **asked)
 
-    swings = lambda kind, date="2026-12-01": records.load("s09", date, f"tennis_{kind}", "side", uploads.LESSONS)["swings"]
+    swings = lambda kind, date="2026-12-01": records.load("s09", date, DOMAINS[kind], "side", uploads.LESSONS)["swings"]
     page = lambda kind, date="20261201": json.loads((uploads.PAGES / f"compare/s09-{date}-{kind}-side/set.json").read_text())
     return SimpleNamespace(put=put, run=run, whole=whole, sent=sent, broken=broken, swings=swings, page=page, root=tmp_path)
 
@@ -141,13 +149,13 @@ def test_only_known_videos_can_be_named(desk, name):
 # -- 見つけて、選んで、できるまで ------------------------------------------------------
 def test_the_chosen_strokes_become_pages_and_a_report(desk):
     job_id = desk.put("forehand_forehand_backhand_lost_overhead.mov")
-    job = desk.run(job_id, "find", student="s09", date="2026-12-01", view="side", hand="right")
+    job = desk.run(job_id, "find", **HOW)
     assert job["state"] == "found" and [c["kind"] for c in job["strokes"]] == [FORE, FORE, BACK, None, "overhead"]
     assert not desk.sent                                                            # 選ぶまでは、どこにも送らない
     assert describe(uploads.UPLOADS / job_id / "clips/cards/01.mp4")["width"] == 240
 
     themes = uploads.choices()["themes"]
-    assert set(themes["side"]) == {"tennis_forehand", "tennis_backhand", "tennis_serve"} and "tennis_serve" not in themes["front"]
+    assert set(themes["side"]) == set(DOMAINS.values()) and "tennis_serve" not in themes["front"]
     theme = themes["side"]["tennis_forehand"][1][0]
     job = desk.run(job_id, "build", picks=[1, 3, 5], theme=theme)
     assert job["state"] == "done" and job["error"] is None and job["result"]["notes"] == []
@@ -159,7 +167,7 @@ def test_the_chosen_strokes_become_pages_and_a_report(desk):
     assert {r["domain_label"]: (r["after"]["n"], r["focus"]) for r in reports} == {
         "テニス フォアハンド": (1, theme), "テニス バックハンド": (1, theme), "テニス サーブ": (1, None)}      # サーブに無い指標は、サーブのテーマにしない
     assert not (uploads.UPLOADS / job_id / "video.mov").exists()                    # 元の動画の写しは、もう要らない
-    assert uploads.choices()["students"] == [{"id": "s09", "last": "2026-12-01", "view": "side", "hand": "right"}]
+    assert uploads.choices()["students"] == [{"id": "s09", "last": "2026-12-01", "sport": "tennis", "view": "side", "hand": "right"}]
     assert uploads.choices()["next"] == "s10"
 
 
@@ -169,6 +177,61 @@ def test_a_serve_is_shown_with_its_own_scenes_and_more_room_above(desk):
     assert [p["key"] for p in serve["phases"]] == ["loading", "contact"] and [p["key"] for p in fore["phases"]] == ["takeback", "contact", "finish"]
     assert serve["scene"]["above"] > 3 > fore["scene"]["above"] and serve["gap"] is None
     assert desk.swings(SERVE)[0]["known"] == {"contact": 1.21}
+
+
+def test_a_pitch_goes_the_same_way_as_a_stroke(desk):
+    job = desk.whole("pitch_pitch.mov", how={"sport": "pitching", "lens": None})
+    assert job["state"] == "done" and job["error"] is None and job["result"]["notes"] == []
+    assert [(p["title"], p["count"]) for p in job["result"]["pages"]] == [("野球 投球", 2)]
+    page = desk.page(PITCH)
+    assert (page["one"], page["unit"], page["key"], page["gap"]) == ("投球", "球", "release", None)
+    assert [p["key"] for p in page["phases"]] == ["lift", "foot_contact", "release"] and [c["label"] for c in page["mine"]["clips"]] == ["1球目", "2球目"]
+    assert page["scene"]["follow"] is False and page["scene"]["body_w"] == 2 * side_by_side.VIDEO_HALF       # 投げ始めから投げ終わりまでを、1つの枠に入れる
+    assert [w[0] for w in page["viewpoints"]] == ["横", "捕手側", "後ろ", "上"] and page["viewpoints"][1][1] == [1, 0, 0]
+    assert page["mine"]["clips"][0]["floor"][1] == pytest.approx(-0.12, abs=0.02)      # 捕手のいる右へ、下がっている
+    assert not any("known" in s for s in desk.swings(PITCH))                           # リリースは、3Dの動きから決める
+    (report,) = json.loads((uploads.PAGES / "lessons/s09/report.json").read_text())["reports"]
+    assert (report["domain_label"], report["unit"], report["after"]["n"]) == ("野球 投球", "球", 2)
+    options = uploads.choices()
+    assert options["students"][0]["sport"] == "pitching" and set(options["themes"]["front"]) == {"tennis_forehand", "tennis_backhand", "baseball_pitch"}
+    assert {k: (s["one"], s["unit"], s["sound"]) for k, s in options["sports"].items()} == {"tennis": ("打球", "本", True), "pitching": ("投球", "球", False)}
+
+
+def test_a_pitch_seen_from_the_other_side_is_turned_together_with_the_mound(desk, film):
+    """背中が見える側から撮ったお手本を回すとき、床の傾きも一緒に回すこと。片方だけだと、足が床に埋まる。"""
+    ref = _reference(desk, film, "pro", domain="baseball_pitch", kind=PITCH, camera="back")
+    job = desk.whole("pitch.mov", how={"sport": "pitching", "lens": None}, references={"baseball_pitch": ref})
+    page, folder = desk.page(PITCH), uploads.PAGES / "compare/s09-20261201-pitch-side"
+    (mine,), (pro,) = page["mine"]["clips"], page["ref"]["clips"]
+    assert job["result"]["notes"] == [] and pro["turned"] and "turned" not in mine
+    np.testing.assert_allclose(pro["floor"], mine["floor"], atol=0.02)
+    J, K = (np.array(json.loads((folder / f"{name}.json").read_text())["joints"]) for name in ("mine_1", "ref"))
+    np.testing.assert_allclose(K[::8], J[::8], atol=0.06)                             # 同じ1球なので、回せば重なる
+
+
+def test_a_pitcher_with_the_other_hand_is_not_mixed_in(desk, film):
+    ref, how = _reference(desk, film, "pro", domain="baseball_pitch", kind=PITCH, hand="left"), {"sport": "pitching", "lens": None}
+    job = desk.whole("pitch.mov", how=how, references={"baseball_pitch": ref})
+    assert job["state"] == "done" and "投球どうしを並べました" in job["result"]["notes"][0] and desk.page(PITCH)["ref"] is None
+    job = desk.whole("pitch.mov", n=1, how={**how, "hand": "left", "student": "s08"})
+    assert job["state"] == "found" and "どれも記録できませんでした" in job["error"]        # 右投げの動画を、左投げとして記録しない
+
+
+def test_choosing_the_wrong_sport_can_be_put_right(desk, monkeypatch):
+    """記録したあとでつまずいた動画を、別のスポーツとして探し直すと、前のスポーツの記録とページは残らない。"""
+    def fail(*a, **k):
+        raise ConnectionError("ここでつまずく")
+    with monkeypatch.context() as m:
+        m.setattr(uploads, "_report", fail)
+        job = desk.whole("forehand.mov")
+    assert job["state"] == "found" and job["error"] and len(desk.swings(FORE)) == 1 and desk.page(FORE)
+    clip = "pitch.mov"
+    folder = uploads.UPLOADS / job["id"]
+    write_json(folder / "job.json", {**json.loads((folder / "job.json").read_text()), "name": clip})        # 代わりの finder は、名前を見て中身を決める
+    desk.run(job["id"], "find", **{**HOW, "sport": "pitching"})
+    job = desk.run(job["id"], "build", picks=[1])
+    assert job["state"] == "done" and [r[1] for r in records.recorded("s09", uploads.LESSONS)] == ["baseball_pitch"]
+    assert [p.name for p in (uploads.PAGES / "compare").iterdir()] == ["s09-20261201-pitch-side"]
 
 
 def test_the_page_gets_the_surface_around_the_joints(desk):
@@ -208,7 +271,7 @@ def test_the_same_video_twice_is_pointed_out_and_not_counted_twice(desk):
     second = uploads.look(desk.put("forehand_forehand.mov"))
     assert second["same"] == first["id"] and second["before"] == [["s09", "2026-12-01"]]
     assert uploads.look(desk.put("forehand_forehand.mov"))["same"] == first["id"]        # まだ済んでいない2本目より、済んだほうを案内する
-    desk.run(second["id"], "find", student="s09", date="2026-12-01", view="side", hand="right")
+    desk.run(second["id"], "find", **HOW)
     assert desk.run(second["id"], "build", picks=[1, 2])["error"] is None and len(desk.swings(FORE)) == 2
     uploads.remove(first["id"])                                                     # 入れ替わったあとなので、記録は減らない
     assert len(desk.swings(FORE)) == 2
@@ -217,7 +280,7 @@ def test_the_same_video_twice_is_pointed_out_and_not_counted_twice(desk):
 
 def test_one_lost_connection_is_picked_up_from_where_it_stopped(desk):
     job_id = desk.put("forehand_forehand.mov")
-    desk.run(job_id, "find", student="s09", date="2026-12-01", view="side", hand="right")
+    desk.run(job_id, "find", **HOW)
     desk.broken.add("02_forehand")
     job = desk.run(job_id, "build", picks=[1, 2])
     assert job["state"] == "found" and "1本の復元に失敗" in job["error"]
@@ -233,7 +296,7 @@ def test_another_way_of_filming_is_refused_before_anything_is_sent(desk):
     desk.whole("forehand.mov")
     desk.sent.clear()
     job_id = desk.put("forehand.mov", n=1)
-    desk.run(job_id, "find", student="s09", date="2026-12-01", view="side", hand="right", lens=48)
+    desk.run(job_id, "find", **HOW, lens=48)
     job = desk.run(job_id, "build", picks=[1])
     assert job["state"] == "found" and "撮り方が違う" in job["error"] and not desk.sent
 
@@ -244,29 +307,29 @@ def test_what_cannot_be_analysed_cannot_be_asked_for(desk, asked):
     job_id = desk.put("forehand_forehand_backhand_lost_overhead.mov")
     with pytest.raises(SystemExit, match="ここからは始められません"):                      # まだ打球を探していない
         uploads.start(job_id, "build", asked)
-    desk.run(job_id, "find", student="s09", date="2026-12-01", view="side", hand="right")
+    desk.run(job_id, "find", **HOW)
     with pytest.raises(SystemExit):
         uploads.start(job_id, "build", asked)
     assert uploads.look(job_id)["running"] is None
 
 
 @pytest.mark.parametrize("wrong", [{"student": "../x"}, {"student": ""}, {"date": "2999-01-01"}, {"date": "きのう"}, {"view": "top"}, {"hand": "both"},
-                                   {"lens": 13}])
+                                   {"lens": 13}, {"lens": 0}, {"sport": "soccer"}])
 def test_a_wrong_way_of_filming_is_refused(desk, wrong):
     job_id = desk.put("forehand.mov")
     with pytest.raises(SystemExit):
-        uploads.start(job_id, "find", {"student": "s09", "date": "2026-12-01", "view": "side", "hand": "right", **wrong})
+        uploads.start(job_id, "find", {**HOW, **wrong})
     assert uploads.look(job_id)["state"] == "ready"
 
 
 # -- お手本 ----------------------------------------------------------------------
-def _reference(desk, film, name, **about):
+def _reference(desk, film, name, domain="tennis_forehand", **about):
     """一度並べたことのあるお手本。"""
     folder = uploads.OUTPUT / name
     folder.mkdir(parents=True)
     (folder / "one.mp4").write_bytes(another(film, 77))
     (folder / "about.json").write_text(json.dumps({"kind": FORE, **about}))
-    side_by_side._remember(side_by_side.Reference(folder / "one.mp4", 1.21, name), "tennis_forehand", "side", "R")
+    side_by_side._remember(side_by_side.Reference(folder / "one.mp4", 1.67 if "pitch" in domain else 1.21, name), domain, "side", "R")
     return f"{name}-one"
 
 
@@ -305,7 +368,7 @@ def test_a_reference_filmed_from_the_other_side_is_turned_to_face_the_same_way(d
 def test_a_reference_with_the_other_hand_is_left_out_with_a_note(desk, film):
     ref = _reference(desk, film, "pro", hand="left")
     job = desk.whole("forehand.mov", references={"tennis_forehand": ref})
-    assert job["state"] == "done" and "打つ手" in job["result"]["notes"][0] and desk.page(FORE)["ref"] is None
+    assert job["state"] == "done" and "お手本の利き手" in job["result"]["notes"][0] and desk.page(FORE)["ref"] is None
 
 
 # -- AIレポート -------------------------------------------------------------------
@@ -339,7 +402,7 @@ def test_removing_a_video_leaves_the_others_and_no_trace_of_itself(desk):
 
 def test_a_video_that_was_never_recorded_can_be_removed_while_another_is_analysed(desk):
     ready, found = desk.put("forehand.mov"), desk.put("backhand.mov", n=1)
-    desk.run(found, "find", student="s09", date="2026-12-01", view="side", hand="right")
+    desk.run(found, "find", **HOW)
     with uploads._grab(uploads.UPLOADS / "build.lock"):                              # ほかの動画を解析している
         uploads.remove(ready)
         with pytest.raises(SystemExit, match="解析が動いている間"):
@@ -349,7 +412,6 @@ def test_a_video_that_was_never_recorded_can_be_removed_while_another_is_analyse
 
 
 # -- 別のプロセス --------------------------------------------------------------------
-ASKED = {"student": "s09", "date": "2026-12-01", "view": "side", "hand": "right"}
 SLEEP = "from pipeline import uploads; uploads.find = lambda job: __import__('time').sleep(60); uploads.main()"
 
 
@@ -358,9 +420,9 @@ def test_a_running_job_is_seen_and_can_be_stopped(desk, monkeypatch, worker, err
     """止めたと分かって終わるものも、いきなり切られたものも、続きから始められること。"""
     monkeypatch.setattr(uploads, "WORKER", [sys.executable, "-c", worker])
     job_id = desk.put("forehand.mov")
-    assert uploads.start(job_id, "find", ASKED)["running"] == "find"
+    assert uploads.start(job_id, "find", HOW)["running"] == "find"
     with pytest.raises(SystemExit, match="いま解析しています"):
-        uploads.start(job_id, "find", ASKED)
+        uploads.start(job_id, "find", HOW)
     with pytest.raises(SystemExit, match="解析が動いている間"):
         uploads.remove(job_id)
     time.sleep(1.5 if worker is SLEEP else 0)                                         # 止める合図を受け取れるようになるまで
@@ -368,7 +430,7 @@ def test_a_running_job_is_seen_and_can_be_stopped(desk, monkeypatch, worker, err
     job = uploads.stop(job_id)
     assert time.monotonic() - begun < 5 and job["running"] is None and job["state"] == "ready"
     assert job["error"] is None if error is None else error in job["error"]
-    assert uploads.start(job_id, "find", ASKED)["running"] == "find"
+    assert uploads.start(job_id, "find", HOW)["running"] == "find"
     uploads.stop(job_id)
 
 
@@ -377,7 +439,7 @@ def test_a_finished_job_reports_what_went_wrong(desk, monkeypatch):
     fail = "import sys; from pipeline import strokes, uploads\ndef no(*a, **k): raise SystemExit('打球が見つかりませんでした')\nstrokes.cut = no; uploads.main()"
     monkeypatch.setattr(uploads, "WORKER", [sys.executable, "-c", fail])
     job_id = desk.put("forehand.mov")
-    uploads.start(job_id, "find", ASKED)
+    uploads.start(job_id, "find", HOW)
     until = time.monotonic() + 20
     while uploads.look(job_id)["running"] and time.monotonic() < until:
         time.sleep(0.1)

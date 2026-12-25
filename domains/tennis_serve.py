@@ -41,6 +41,7 @@ from core import FOOT_IDS, Kinematics, dominant_side_by_peak_height
 from domains.base import (
     DEFAULT_CHAIN_MIN_FPS, P_TIMING, TIER_A, TIER_B, chain_order_finding,
 )
+from domains.tennis_stroke import Tennis
 
 # --------------------------------------------------------------------------
 # TIER A — 力学的原理
@@ -97,7 +98,7 @@ LOOK_ON_S = 0.3
 _RULE = "=" * 62
 
 
-class TennisServe:
+class TennisServe(Tennis):
     name = "tennis_serve"
     label = "テニス サーブ"
     chain_min_fps = DEFAULT_CHAIN_MIN_FPS
@@ -105,7 +106,6 @@ class TennisServe:
                 "elbow_at_contact_deg", "racket_drop_deg")
     plot_phases = ("loading", "contact")
     views = {"side": "横（胸が見える側）", "behind": "後ろ"}
-    side_key = "racket_side"
     #: SAM 3D Body だけで測ったときに、出さない指標。体全体の位置がコマごとに揺れ、床からの高さと、それで決める
     #: 打点の姿勢がずれる。GVHMR と組み合わせたときは、全部出す（issue 021「復元の選び方」）
     unreliable_by_method = {"SAM 3D Body": ("contact_height_m", "com_rise_m", "elbow_at_contact_deg", "racket_drop_deg")}
@@ -152,7 +152,6 @@ class TennisServe:
         first = max(0, contact - round(LOOK_BACK_S * fps))
 
         knee = kin.knee_angles()
-        body_h = kin.body_height_proxy()
         ground = kin.ground()
         wrist_h = kin.height(kin.J[:, kin.idx("wrist")]) - ground
         feet_h = kin.height(kin.J[:, FOOT_IDS]).min(axis=1) - ground
@@ -176,8 +175,7 @@ class TennisServe:
             "min_knee_deg_overall": float(knee[first:contact].min()),
             # 打点
             "contact_height_m": float(kin.at(wrist_h, at)),
-            "contact_height_ratio": (float(kin.at(wrist_h, at) / body_h)
-                                     if body_h > 0 else float("nan")),
+            "contact_height_ratio": float(kin.at(wrist_h, at) / kin.stature()),
             "contact_vs_compeak_s": float((contact - com_peak) / fps),
             "elbow_at_contact_deg": float(kin.at(kin.elbow_angle(), at)),
             "trunk_lean_at_contact_deg": float(kin.trunk_lean()[contact]),

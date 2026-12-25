@@ -78,13 +78,13 @@ def comparable(before: dict, after: dict) -> list[str]:
             if key == "view":
                 x, y = (short(d.views.get(v, str(v))) for v in (x, y))
             why.append(f"{name}が違います（前回 {x}、今回 {y}）")
-    odd = _odd_sides(before, after, d.side_key)
+    odd = _odd_sides(before, after, d.side_key, d.unit)
     if odd:
         why.append(f"左右の判定がほかと逆のものが混ざっています（{odd}）。3D復元か検出の失敗の疑いがあります")
     return why
 
 
-def _odd_sides(before: dict, after: dict, key: str | None) -> str:
+def _odd_sides(before: dict, after: dict, key: str | None, unit: str) -> str:
     """利き側の判定が多数と違うもの。「今回の2・4本目」の形。無ければ空。"""
     if key is None:
         return ""
@@ -92,7 +92,7 @@ def _odd_sides(before: dict, after: dict, key: str | None) -> str:
              for name, ses in (("前回", before), ("今回", after))}
     usual = Counter(x for v in sides.values() for x in v).most_common(1)[0][0]
     odd = {name: [str(i) for i, x in enumerate(v, 1) if x != usual] for name, v in sides.items()}
-    return "、".join(f"{name}の{'・'.join(nums)}本目" for name, nums in odd.items() if nums)
+    return "、".join(f"{name}の{'・'.join(nums)}{unit}目" for name, nums in odd.items() if nums)
 
 
 def _values(session: dict, key: str) -> np.ndarray:

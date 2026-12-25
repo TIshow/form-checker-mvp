@@ -10,7 +10,7 @@ from domains import base
 from domains.opera_posture import OperaPosture
 
 
-@pytest.mark.parametrize("name", ["golf_swing", "tennis_forehand", "tennis_serve"])
+@pytest.mark.parametrize("name", ["golf_swing", "tennis_forehand", "tennis_serve", "baseball_pitch"])
 def test_evidence_entries_are_well_formed(name):
     evidence, papers = domains.evidence(name)
     known, ids = set(domains.get(name).metric_labels), set()

@@ -24,8 +24,9 @@ from .skeleton import (FEET, L_COLLAR, L_HIP, L_SHOULDER, LEGS, NECK, PARENTS, P
 
 #: 着いている足と床のずれがこれ以内なら、床に付ける [m]。これを超える足は、浮いているとみなす
 ON_FLOOR_M = 0.08
-#: 床の傾きを求めるのに要る、足の置き場所の奥行きの散らばり [m]。1本だけでは足りないことが多い
-MIN_DEPTH_SPREAD_M = 1.0
+#: 床の傾きを求めるのに要る、足の置き場所の散らばり [m]。画面の横（0）と、奥行き（2）。奥行きは推定が弱いので、
+#: 1本だけでは足りないことが多い
+MIN_SPREAD_M = {0: 0.5, 2: 1.0}
 #: 体を囲む枠の余白。枠の高さに対する割合。服と靴のぶん
 MARGIN = 0.015
 
@@ -157,22 +158,32 @@ def carry(vertices: np.ndarray, joints: np.ndarray, moved: np.ndarray, where: tu
     return out
 
 
-def sole(vertices: np.ndarray, where: tuple[np.ndarray, np.ndarray], run: tuple[int, int, int], axis: int, sign: float) -> np.ndarray:
-    """その区間の真ん中のコマで、足のいちばん低い点。sign は、axis の値が上へ増えるなら +1。"""
+def sole(vertices: np.ndarray, where: tuple[np.ndarray, np.ndarray], run: tuple[int, int, int]) -> np.ndarray:
+    """その区間の真ん中のコマで、足のいちばん低い点（カメラ座標なので、y が最も大きい点）。"""
     k, a, b = run
     foot = vertices[(a + b) // 2][where[0] == BONES.index(LEGS[k][2:])]
-    return foot[(foot[:, axis] * sign).argmin()]
+    return foot[foot[:, 1].argmax()]
 
 
-def floor_slope(spots: list[np.ndarray]) -> float:
-    """カメラ座標での床の傾き dy/dz。`spots` はクリップごとの、足を置いた場所 (n,3)。
+def floor_slope(spots: list[np.ndarray], axis: int = 2) -> float:
+    """カメラ座標での床の傾き。axis が 2 なら奥へ dy/dz、0 なら画面の右へ dy/dx。`spots` はクリップごとの、足を置いた場所 (n,3)。
 
     同じ置き方のカメラで撮った、何本ものクリップをまとめて渡す。体の大きさの推定が1本ごとに違うので、
-    高さはクリップごとに比べ、傾きだけを共通にする。奥行きの散らばりが足りなければ 0（直さない）。
+    高さはクリップごとに比べ、傾きだけを共通にする。置き場所の散らばりが足りなければ 0（直さない）。
     """
     d = np.concatenate([p - p.mean(0) for p in spots if len(p)] or [np.zeros((1, 3))])
-    spread = (d[:, 2] ** 2).sum()
-    return float((d[:, 1] * d[:, 2]).sum() / spread) if spread >= MIN_DEPTH_SPREAD_M ** 2 else 0.0
+    spread = (d[:, axis] ** 2).sum()
+    return float((d[:, 1] * d[:, axis]).sum() / spread) if spread >= MIN_SPREAD_M[axis] ** 2 else 0.0
+
+
+def standing(held: dict, frame: int) -> np.ndarray:
+    """そのコマにいちばん近いときに着いていた足の、床に着いている点（カメラ座標）。
+
+    走り続けていて止まった足が無ければ、そのコマで体のいちばん低い点。
+    """
+    V = held["vertices"][frame]
+    return min(zip(held["runs"], held["spots"]), key=lambda p: max(p[0][1] - frame, frame - p[0][2], 0),
+               default=(None, V[V[:, 1].argmax()]))[1]
 
 
 def hold_feet(joints: np.ndarray, vertices: np.ndarray, fps: float, body: np.ndarray | None = None) -> dict:
@@ -194,30 +205,37 @@ def hold_feet(joints: np.ndarray, vertices: np.ndarray, fps: float, body: np.nda
         P, runs = J, []
     S = carry(V, J, P, where)
     return {"joints": P, "vertices": S, "where": where, "runs": runs, "fps": fps,
-            "spots": np.array([sole(S, where, r, 1, -1) for r in runs]).reshape(-1, 3)}
+            "spots": np.array([sole(S, where, r) for r in runs]).reshape(-1, 3)}
 
 
-def place(held: dict, slope: float, center_x: float, center_z: float) -> tuple[np.ndarray, np.ndarray]:
-    """床を水平にし、着いている足を床に付けて、見る座標に直す。(関節, 表面)"""
+def place(held: dict, slope: float, center_x: float, center_z: float, tilt: float = 0.0,
+          level_x: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+    """床を水平にし、着いている足を床に付けて、見る座標に直す。(関節, 表面)
+
+    tilt は、地面そのものが画面の右へ上がっていく割合（マウンド）。体は映像のとおりに立たせたまま、床のほうを
+    傾いた面とみなす。床の高さは、見る座標の x が level_x のところで 0。
+    """
     c, s = np.array([1.0, slope]) / np.hypot(1, slope)
     # カメラ座標 (右, 下, 奥) → (右, 上, 手前)。床の傾きぶんだけ、左右の軸のまわりに回す
     R = np.array([[1, 0, 0], [0, -c, s], [0, -s, -c]])
     turn = lambda x: (x - [center_x, 0, center_z]) @ R.T
     J, V, where = turn(held["joints"]), turn(held["vertices"]), held["where"]
     runs = held["runs"]
-    low = np.array([sole(V, where, r, 1, 1)[1] for r in runs])
-    ground = np.median(low) if len(low) else np.median(V[..., 1].min(1))
+    height = lambda X: X[..., 1] - tilt * (X[..., 0] - level_x)       # 床からの高さ
+    soles = lambda X: [height(X[:, where[0] == BONES.index(leg[2:])]).min(1) for leg in LEGS]
+    low = soles(V)
+    ground = np.median([low[k][(a + b) // 2] for k, a, b in runs] if runs else height(V).min(1))
     J[..., 1] -= ground
     V[..., 1] -= ground
     M, gaps = J.copy(), []
     for k, a, b in runs:
-        y = V[:, where[0] == BONES.index(LEGS[k][2:]), 1].min(1)
+        y = low[k] - ground
         gaps.append(np.outer(-y if abs(np.median(y[a:b])) <= ON_FLOOR_M else 0 * y, [0, 1, 0]))
     pull_feet(M, runs, gaps, held["fps"])
     S = carry(V, J, M, where)
     # 踏み替えている足が床より下に出た分は、膝を曲げて床の上に戻す
     N = M.copy()
-    for leg in LEGS:
-        under = np.maximum(0, -S[:, where[0] == BONES.index(leg[2:]), 1].min(1))
+    for leg, y in zip(LEGS, soles(S)):
+        under = np.maximum(0, -y)
         bend_leg(N, leg, np.c_[0 * under, under, 0 * under])
     return N, carry(S, M, N, where)

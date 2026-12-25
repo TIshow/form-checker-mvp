@@ -1,19 +1,22 @@
-"""ラリーの動画から、1人の打球を1本ずつ見つける。
+"""長い動画から、1人の打球や投球を1本ずつ見つける。スポーツごとの違いは `domains/sports.py` の表にある。
+
+## テニス
 
 **打球音**と**腕の速さ**が同時に立つところを打球とみなす。片方だけでは足りない。
 
 - 音だけ: 相手の打球、ボールの弾む音、手拍子を拾う
 - 腕だけ: 構え直しや素振りを拾う。打点の瞬間も数枚ずれる
 
-## 打点の時刻
-
-音から決める。手が毎秒8mで動くので、0.02秒ずれると打点の位置が16cm変わる。
+打点の時刻は、音から決める。手が毎秒8mで動くので、0.02秒ずれると打点の位置が16cm変わる。
 音は遅れて届くぶん（10mで約0.03秒）を、写っている大きさから距離を見積もって戻す。
 
-## フォア・バック・サーブの見分け
+フォア・バック・サーブの見分けは、2D からの**目安**。どれを復元するかを選ぶためだけに使い、記録するときは3Dで
+決め直す（`domains/tennis_stroke.py`）。
 
-2D からの**目安**。どれを復元するかを選ぶためだけに使い、記録するときは3Dで決め直す
-（`domains/tennis_stroke.py`）。
+## 投球
+
+音は使わない。**腕の速さ**が立つところを投球とみなす。実際の1本では、投球の山が 26、ほかの動きは 6 以下だった。
+ここで出るのはリリースのおよその時刻で、正確なコマは3Dの動きから決める（`domains/baseball_pitch.py`）。
 """
 from __future__ import annotations
 
@@ -26,19 +29,16 @@ import numpy as np
 
 import domains
 from core.audio import extract_samples
+from domains.base import action, short
+from domains.sports import SPORTS, Kind, Sport
 from pipeline.files import digest, write_json
 from pipeline.people import ANKLES, IX, POSE_HZ, WRISTS, follow, read_poses
 from pipeline.video import LENS_MM, ffmpeg
 
-VIEWS = {"side": "横", "front": "前", "behind": "後ろ"}
-KINDS = {"forehand": "フォアハンド", "backhand": "バックハンド", "overhead": "サーブかスマッシュ"}
-
 # 見つけ方の既定値。後ろから 30fps で撮ったラリー（102秒・打球28本）で決めた。
 MIN_SOUND = 0.6         # 打球音の鋭さ。背景は 0.1〜0.3、打球は 0.69〜1.4
-MIN_ARM = 9.0           # 腕の速さ [胴の長さ/秒]。構え直しは 5 前後、打球は 10 以上
+MIN_ARM = 9.0           # 腕の速さ [胴の長さ/秒]。構え直しは 5 前後、打球は 10 以上、投球は 26
 NEAR_S = 0.15           # 音と腕の山が、これ以内なら同じ動作とみなす
-MIN_GAP_S = 1.0         # 1人が続けて打てる最短の間隔。球の弾む音と打球を二重に拾わないため
-SPAN = {None: (1.2, 0.6), "overhead": (2.4, 1.0)}   # 打点の前後に切り出す秒数。サーブは構えから入れる
 MAX_FPS = 60            # 切り出すときの上限。計測でもここまでならすので、240fps のまま復元しても、時間と費用が増えるだけ
 TORSO_M = 0.5           # 肩から腰まで。距離の見積もりに使う
 # レンズの焦点距離 / 画面の長辺。手元のラリー動画の2つの場面で、コートの線の寸法から逆算した（0.66 と 0.65）。
@@ -154,10 +154,11 @@ def kind_of(t: np.ndarray, P: np.ndarray, at: float, view: str, hand: str) -> st
     return "forehand" if chest * go * right > 0 else "backhand"
 
 
-def problem(t: np.ndarray, P: np.ndarray, at: float, width: float, kind: str | None, view: str) -> str | None:
-    """復元に回せない理由。無ければ None。"""
-    if kind == "overhead" and view not in domains.get("tennis_serve").views:
-        return "サーブは、横か後ろから撮った動画で測れる"
+def problem(t: np.ndarray, P: np.ndarray, at: float, width: float, domain: str, view: str) -> str | None:
+    """復元に回せない理由。無ければ None。domain は、記録する競技の名前。"""
+    d = domains.get(domain)
+    if view not in d.views:
+        return f"{action(d.label)}は、{'か'.join(map(short, d.views.values()))}から撮った動画で測れる"
     m = np.flatnonzero((t >= at - 0.6) & (t <= at + 0.3))
     centre, size = torso(P)
     c, s = centre[m], np.nanmedian(size[m])
@@ -173,65 +174,75 @@ def problem(t: np.ndarray, P: np.ndarray, at: float, width: float, kind: str | N
     return None
 
 
-def strokes(t: np.ndarray, P: np.ndarray, sound: tuple[np.ndarray, np.ndarray], width: float, height: float,
-            view: str, hand: str, min_sound: float = MIN_SOUND, min_arm: float = MIN_ARM) -> list[dict]:
-    """打球の一覧。contact は打点の時刻 [秒]。"""
-    v, (centre, size) = arm_speed(t, P), torso(P)
+def heard(t: np.ndarray, size: np.ndarray, v: np.ndarray, sound: tuple[np.ndarray, np.ndarray], long_side: float,
+          min_sound: float, min_arm: float) -> list[dict]:
+    """鋭い音と、腕の速さの山が重なったところ。時刻は音から決める。"""
     found = []
-    for heard, strength in zip(*sound):
-        i = int(np.argmin(np.abs(t - heard)))
+    for at, strength in zip(*sound):
+        i = int(np.argmin(np.abs(t - at)))
         if strength < min_sound or not np.isfinite(size[i]):
             continue
-        at = float(heard - sound_delay(size[i], max(width, height)))
+        at = float(at - sound_delay(size[i], long_side))
         arm = float(v[np.abs(t - at) <= NEAR_S].max(initial=0.0))
         if arm >= min_arm:
-            found.append({"contact": at, "sound": float(strength), "arm": arm})
+            found.append({"at": at, "sound": float(strength), "arm": arm})
+    return found
+
+
+def strokes(t: np.ndarray, P: np.ndarray, sound: tuple[np.ndarray, np.ndarray] | None, width: float, height: float,
+            sport: Sport, view: str, hand: str, min_sound: float = MIN_SOUND, min_arm: float = MIN_ARM) -> list[dict]:
+    """見つけた動作の一覧。at は、揃える瞬間（打点、リリース）の時刻 [秒]。sound は、音で決めるスポーツだけに要る。"""
+    v, (centre, size) = arm_speed(t, P), torso(P)
+    found = (heard(t, size, v, sound, max(width, height), min_sound, min_arm) if sport.by_sound else
+             [{"at": float(t[i]), "arm": float(v[i])} for i in np.flatnonzero(v >= min_arm)])
     taken: list[dict] = []
-    for c in sorted(found, key=lambda c: -c["sound"] * c["arm"]):
-        if all(abs(c["contact"] - k["contact"]) >= MIN_GAP_S for k in taken):
+    for c in sorted(found, key=lambda c: -c.get("sound", 1.0) * c["arm"]):
+        if all(abs(c["at"] - k["at"]) >= sport.gap_s for k in taken):
             taken.append(c)
     for c in taken:
-        c["kind"] = kind_of(t, P, c["contact"], view, hand)
-        c["problem"] = problem(t, P, c["contact"], width, c["kind"], view)
+        c["kind"] = kind_of(t, P, c["at"], view, hand) if len(sport.kinds) > 1 else next(iter(sport.kinds))
+        c["problem"] = problem(t, P, c["at"], width, sport.about(c["kind"]).domain, view)
         # 復元した人が、ここで追っていた人と同じかを後で確かめるための目印（画面に対する割合）
-        i = int(np.nanargmin(np.where(np.isfinite(centre[:, 0]), np.abs(t - c["contact"]), np.nan)))
+        i = int(np.nanargmin(np.where(np.isfinite(centre[:, 0]), np.abs(t - c["at"]), np.nan)))
         c["where"] = [float(centre[i, 0] / width), float(centre[i, 1] / height)]
-    return sorted(taken, key=lambda c: c["contact"])
+    return sorted(taken, key=lambda c: c["at"])
 
 
-def window(t: np.ndarray, P: np.ndarray, c: dict, width: float, height: float) -> list[float]:
-    """小さく見せるときに写す正方形 [左, 上, 幅, 高さ]（画面に対する割合）。引いてから振り終わるまで、体が入るように。
+def window(t: np.ndarray, P: np.ndarray, c: dict, kind: Kind, width: float, height: float) -> list[float]:
+    """小さく見せるときに写す四角 [左, 上, 幅, 高さ]（画面に対する割合）。始めから終わりまで、体が入るように。
 
-    サーブは、伸ばした手の先のラケットまで入れる。
+    正方形にする。画面に収まらなければ、足りない向きだけ短くする（`preview` が、残りを黒で埋める）。
     """
     centre, size = torso(P)
     m = (t >= c["start"]) & (t <= c["end"]) & np.isfinite(centre[:, 0])
     s, (x0, y0), (x1, y1) = np.nanmedian(size[m]), centre[m].min(0), centre[m].max(0)
-    tall, over = (6.0, 0.56) if c["kind"] == "overhead" else (4.6, 0.45)        # 胴の長さの何倍を写すか、そのうち胴の真ん中より上の割合
-    side = min(max(tall * s, x1 - x0 + 3.4 * s), width, height)
-    left, top = np.clip([(x0 + x1 - side) / 2, (y0 + y1) / 2 - over * side], 0, [width - side, height - side])
-    return [float(v) for v in (left / width, top / height, side / width, side / height)]
+    moves = x1 - x0 + 3.4 * s
+    high = min(max(kind.tall * s, moves), height)
+    wide = min(max(high, moves), width)
+    left, top = np.clip([(x0 + x1 - wide) / 2, (y0 + y1) / 2 - kind.over * high], 0, [width - wide, height - high])
+    return [float(v) for v in (left / width, top / height, wide / width, high / height)]
 
 
 def preview(clip: Path, c: dict, out: Path, side: int = 240) -> None:
     """切り出した1本を、体のまわりだけの小さな動画にする。一覧で並べて動かす。"""
     x, y, w, h = c["window"]
-    ffmpeg("-i", str(clip), "-an", "-vf", f"crop=iw*{w}:ih*{h}:iw*{x}:ih*{y},scale={side}:{side},fps=30", "-c:v", "libx264",
+    fit = f"scale={side}:{side}:force_original_aspect_ratio=decrease,pad={side}:{side}:-1:-1"
+    ffmpeg("-i", str(clip), "-an", "-vf", f"crop=iw*{w}:ih*{h}:iw*{x}:ih*{y},{fit},fps=30", "-c:v", "libx264",
            "-preset", "veryfast", "-crf", "27", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out))
 
 
 def extract(video: Path, c: dict, out: Path, every: int = 1) -> None:
-    """1本の動画にする。音も残す（後で打点を確かめられるように）。4K は長辺 1920 に縮め、every コマに1枚だけ使う。"""
+    """1本の動画にする。音があれば残す（後で打点を確かめられるように）。4K は長辺 1920 に縮め、every コマに1枚だけ使う。"""
     ffmpeg("-ss", f"{max(c['start'] - 0.002, 0):.4f}", "-i", str(video), "-t", f"{c['end'] - c['start']:.3f}",
-           "-map", "0:v:0", "-map", "0:a:0",
+           "-map", "0:v:0", "-map", "0:a:0?",
            "-vf", (f"select='not(mod(n,{every}))'," if every > 1 else "")
            + "scale=w='if(gt(iw,ih),min(iw,1920),-2)':h='if(gt(iw,ih),-2,min(ih,1920))'",
            "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", "-c:a", "aac",
            str(out / c["clip"]))
 
 
-def sheet(video: Path, found: list[dict], t: np.ndarray, P: np.ndarray, out: Path, pool) -> None:
-    """1本につき、引いたとき・打点・振り終わりの3枚。番号は strokes.json と同じ。"""
+def sheet(video: Path, found: list[dict], sport: Sport, t: np.ndarray, P: np.ndarray, out: Path, pool) -> None:
+    """1本につき、少し前・揃える瞬間・少し後の3枚。番号は strokes.json と同じ。"""
     from PIL import Image, ImageDraw, ImageFont
     try:
         font = ImageFont.truetype("/System/Library/Fonts/ヒラギノ角ゴシック W4.ttc", 15)
@@ -244,17 +255,17 @@ def sheet(video: Path, found: list[dict], t: np.ndarray, P: np.ndarray, out: Pat
     def picture(at: float):
         j = good[np.argmin(np.abs(t[good] - at))]
         (x, y), h = centre[j], 2.3 * size[j]
-        raw = ffmpeg("-ss", f"{max(at, 0):.3f}", "-i", str(video), "-map", "0:v:0", "-frames:v", "1",
+        raw = ffmpeg("-ss", f"{max(at - 0.002, 0):.3f}", "-i", str(video), "-map", "0:v:0", "-frames:v", "1",
                      "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "3", "-")
         box = [int(v) for v in (x - h, y - 0.9 * h, x + h, y + 1.1 * h)]
         return Image.open(io.BytesIO(raw)).crop(box).resize((side, side)) if raw else None
 
-    shots = list(pool.map(picture, [c["contact"] + d for c in found for d in (-0.45, 0.0, 0.3)]))
+    shots = list(pool.map(picture, [c["at"] + d for c in found for d in (-0.45, 0.0, 0.3)]))
     img = Image.new("RGB", (cols * (3 * side + gap), -(-len(found) // cols) * (side + 32)), "white")
     d = ImageDraw.Draw(img)
     for n, c in enumerate(found):
         x0, y0 = n % cols * (3 * side + gap), n // cols * (side + 32)
-        text = f"{c['no']}  {KINDS.get(c['kind'], '種類は不明')}  {int(c['contact']) // 60}:{c['contact'] % 60:05.2f}"
+        text = f"{c['no']}  {sport.about(c['kind']).label if c['kind'] else '種類は不明'}  {int(c['at']) // 60}:{c['at'] % 60:05.2f}"
         d.text((x0 + 4, y0 + 6), text + (f"  ✕ {c['problem']}" if c["problem"] else ""),
                fill="#b00020" if c["problem"] else "black", font=font)
         for k in range(3):
@@ -268,40 +279,45 @@ def mark_of(video: Path) -> str:
     return digest(video)[:12]
 
 
-def cut(video: Path, out: Path, view: str, hand: str, lens: float = LENS_MM,
+def cut(video: Path, out: Path, view: str, hand: str, lens: float | None = LENS_MM, sport: str = "tennis",
         min_sound: float = MIN_SOUND, min_arm: float = MIN_ARM, overview: bool = True) -> dict:
-    """打球を1本ずつの動画にし、strokes.json と、overview なら一覧の画像（sheet.jpg）も out に書く。返すのは strokes.json の中身。"""
+    """1本ずつの動画にし、strokes.json と、overview なら一覧の画像（sheet.jpg）も out に書く。返すのは strokes.json の中身。
+
+    sport は `domains/sports.py` の表の名前。lens は、分からなければ None。
+    """
+    way, sound = SPORTS[sport], None
     if not video.is_file():
         raise SystemExit(f"動画がありません: {video}")
     if out.exists() and any(out.iterdir()):
         raise SystemExit(f"{out} には既にファイルがあります。別の名前にしてください")
-    try:
-        sound = hits(extract_samples(video, RATE), RATE)
-    except subprocess.CalledProcessError:
-        raise SystemExit("音が入っていません。打点を打球音で決めているので、音のある動画が要ります") from None
+    if way.by_sound:
+        try:
+            sound = hits(extract_samples(video, RATE), RATE)
+        except subprocess.CalledProcessError:
+            raise SystemExit("音が入っていません。打点を打球音で決めているので、音のある動画が要ります") from None
     print("人の動きを見ています（動画の長さの半分ほどかかります）…", flush=True)
     data = read_poses(video)
     t, P = np.array([f["t"] for f in data["frames"]]), follow(data["frames"])
-    found = strokes(t, P, sound, data["width"], data["height"], view, hand, min_sound, min_arm)
+    found = strokes(t, P, sound, data["width"], data["height"], way, view, hand, min_sound, min_arm)
     if not found:
-        raise SystemExit("打球が見つかりませんでした。撮りたい人が一番大きく、足まで写っていますか。打球音は入っていますか。"
-                         "音と腕の速さの下限を下げると、見つかることもあります")
+        raise SystemExit(f"{way.one}が見つかりませんでした。撮りたい人が一番大きく、足まで写っていますか。"
+                         + ("打球音は入っていますか。" if way.by_sound else "") + "感度を上げる（下限を下げる）と、見つかることもあります")
 
     out.mkdir(parents=True, exist_ok=True)
     for n, c in enumerate(found, 1):
         # 先頭を実際のコマの時刻に揃える。揃えないと、打点の時刻が最大1コマずれる
-        before, after = SPAN.get(c["kind"], SPAN[None])
-        c["start"] = float(t[max(int(np.searchsorted(t, c["contact"] - before)) - 1, 0)])
-        c["end"] = min(float(t[-1]), c["contact"] + after)
-        c["no"], c["contact_in_clip"] = n, c["contact"] - c["start"]
+        kind = way.about(c["kind"])
+        c["start"] = float(t[max(int(np.searchsorted(t, c["at"] - kind.before)) - 1, 0)])
+        c["end"] = min(float(t[-1]), c["at"] + kind.after)
+        c["no"], c["at_in_clip"] = n, c["at"] - c["start"]
         c["clip"] = None if c["problem"] else f"{n:02d}_{c['kind'] or 'unknown'}.mp4"
-        c["window"] = c["clip"] and [round(v, 4) for v in window(t, P, c, data["width"], data["height"])]
+        c["window"] = c["clip"] and [round(v, 4) for v in window(t, P, c, kind, data["width"], data["height"])]
     every = max(1, round(data["fps"] / MAX_FPS))
     with ThreadPoolExecutor(4) as pool:
         list(pool.map(lambda c: extract(video, c, out, every), (c for c in found if c["clip"])))
         if overview:
-            sheet(video, found, t, P, out / "sheet.jpg", pool)
-    res = {"video": video.name, "mark": mark_of(video), "view": view, "hand": hand, "fps": round(data["fps"] / every), "lens_mm": lens,
+            sheet(video, found, way, t, P, out / "sheet.jpg", pool)
+    res = {"video": video.name, "mark": mark_of(video), "sport": sport, "view": view, "hand": hand, "fps": round(data["fps"] / every), "lens_mm": lens,
            "strokes": [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in c.items()} for c in found]}
     write_json(out / "strokes.json", res, indent=1)
     return res

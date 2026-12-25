@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 r"""レッスンの記録と、前回との比較レポート（issue 021 段階 4）。
 
-## フォア・バック・サーブ（ラリーや、サーブ練習の動画から）
+## フォア・バック・サーブと、野球の投球（長い動画から）
 
-    # 1. ラリーから本人の打球を切り出す。一覧（sheet.jpg）を見て、違うものの番号を控える
+    # 1. 本人の打球を切り出す。一覧（sheet.jpg）を見て、違うものの番号を控える。投球なら --sport pitching を付ける
     python tools/find_strokes.py rally.MOV --view side --hand right --out clips/0110
 
     # 2. 記録する。フォア・バック・サーブには自動で分かれる
@@ -27,12 +27,13 @@ r"""レッスンの記録と、前回との比較レポート（issue 021 段階
 
 ## 決まり
 
-- **1回に5本以上。** それより少ないと「変わったか」を判定できない
+- **1回に5本（5球）以上。** それより少ないと「変わったか」を判定できない
 - **同じ打ち方・同じ向き・同じ手法**どうしだけを比べる。1日に何種類記録してもよい
 - `--focus` は今日のテーマ。**次回それだけを単独で判定する**ので、比べる前に決めておく
 - 復元は、GVHMR と SAM 3D Body の両方で行い、良いほうを組み合わせる（`core/combine.py`）。
   SAM 3D Body だけでも動く（`--method sam3d`）。手法を変えたら、前の記録とは比べられない
-- **スマホの1倍で撮る。** 2倍で撮ったときだけ `--lens 48` を付ける（`--clips` では find_strokes.py のほうに）
+- **スマホの1倍で撮る。** 2倍で撮ったときは `--lens 48`、望遠か分からないときは `--lens 0` を付ける
+  （`--clips` では find_strokes.py のほうに）
 - **やり直すときは `--redo`。** `--drop` の番号を変えて、もう一度実行する。復元は済んでいるので数秒で終わる
 - 記録は `lessons/<生徒>/<日付>/` に残る。**生徒の身体の記録なので git に入れない。**
   `--student` には本名ではなく記号を使い、名前との対応表は別に持つこと
@@ -73,7 +74,7 @@ def main() -> None:
     p.add_argument("--domain", default="tennis_serve", choices=domains.names(), help="競技（既定はサーブ）")
     p.add_argument("--view", help="撮る向き。" + " ／ ".join(f"{n}: {views_of(n)}" for n in domains.names()))
     p.add_argument("--fps", type=float, help="撮影フレームレート")
-    p.add_argument("--lens", type=float, help=f"--videos を撮ったレンズ [mm]。スマホの1倍は {LENS_MM:g}（既定）、2倍は 48")
+    p.add_argument("--lens", type=float, help=f"--videos を撮ったレンズ [mm]。スマホの1倍は {LENS_MM:g}（既定）、2倍は 48。望遠か、分からなければ 0")
     p = sub.add_parser("report", help="直近の2回を比べる。1回目なら、その日の数字だけを出す")
     p.add_argument("--student", required=True)
     p.add_argument("--before")
@@ -83,28 +84,28 @@ def main() -> None:
 
     if args.cmd == "add":
         if args.clips:
-            if args.view or args.fps or args.lens:
+            if args.view or args.fps or args.lens is not None:
                 raise SystemExit("--clips では --view と --fps と --lens は要りません（切り出したときのものを使います）")
             drop = {int(n) for n in args.drop.replace("、", ",").split(",") if n.strip()}
             done = add_clips(args.student, args.date, args.clips, args.method, drop, args.limit, args.focus, redo=args.redo)
         else:
             if not args.view or not args.fps:
                 raise SystemExit("--view（撮る向き）と --fps（撮影フレームレート）を付けてください")
-            one = (args.student, args.date, args.view, args.fps)
-            done = [add_videos(*one, args.videos, args.domain, args.method, args.focus, args.lens or LENS_MM, redo=args.redo)
+            one, lens = (args.student, args.date, args.view, args.fps), LENS_MM if args.lens is None else args.lens or None
+            done = [add_videos(*one, args.videos, args.domain, args.method, args.focus, lens, redo=args.redo)
                     if args.videos else add(*one, args.joints, args.domain, args.focus, redo=args.redo, lens=args.lens)]
         for ses in done:
             n, d = len(ses["swings"]), domains.get(ses["domain"])
-            print(f"✅ {args.student} {args.date} {short(d.label)}: {n}本"
+            print(f"✅ {args.student} {args.date} {short(d.label)}: {n}{d.unit}"
                   + (f"、テーマ {ses['focus']}" if ses["focus"] else "")
-                  + (f"（あと{5 - n}本あると、次回「変わったか」を判定できます）" if n < 5 else ""))
+                  + (f"（あと{5 - n}{d.unit}あると、次回「変わったか」を判定できます）" if n < 5 else ""))
             lost = getattr(d, "unreliable_by_method", {}).get(ses["method"], ())
             if lost:
                 print(f"   {ses['method']} では測れないので出しません: {'、'.join(d.metric_labels[k][0] for k in lost)}")
         return
 
     for rep in write_report(args.student, args.before, args.after, args.comment):
-        print(f"■ {rep['domain_label']}（{rep['view']}から、{rep['after']['n']}本）")
+        print(f"■ {rep['domain_label']}（{rep['view']}から、{rep['after']['n']}{rep['unit']}）")
         for why in rep["reasons"] + ([rep["note"]] if rep["note"] else []):
             print(f"   ⚠️ {why}")
         if not rep["coach"]:

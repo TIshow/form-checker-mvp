@@ -3,6 +3,7 @@ import re
 import shutil
 import subprocess
 import zlib
+from functools import partial
 from pathlib import Path
 
 import imageio_ffmpeg
@@ -10,6 +11,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
+import domains
 from core import skeleton as S
 from core import surface
 from core.feet import pin_feet_by_video, still_feet
@@ -17,6 +19,7 @@ from core.geometry import focal_px
 from pipeline import reference as R
 from pipeline import side_by_side as C
 from tests.synth import filmed as _filmed
+from tests.synth import filmed_pitch
 from tests.synth import skin as _skin
 
 FPS = 60.0
@@ -208,7 +211,7 @@ def test_floor_slope_needs_feet_at_different_depths():
     z = np.array([4.0, 5, 6])
     clips = [np.c_[0 * z, tall + 0.1 * z, z] for tall in (1.0, 1.3)]
     assert surface.floor_slope(clips) == pytest.approx(0.1)
-    assert surface.floor_slope([c[:1] for c in clips]) == surface.floor_slope([]) == 0
+    assert surface.floor_slope([c[:1] for c in clips]) == surface.floor_slope([]) == surface.floor_slope(clips, axis=0) == 0
 
 
 def test_smoothing_keeps_the_arc_of_the_swing():
@@ -237,7 +240,7 @@ def test_the_net_is_on_the_side_the_hand_swings_to(camera, net):
     c, J = ph["contact"], clip["joints"]
     assert np.sign(J[c, S.R_WRIST, 0] - J[c, S.PELVIS, 0]) == net
     assert C.toward("side", J, ph["takeback"], c, True) == net
-    ways = dict(C.viewpoints("side", net))
+    ways = dict(C.viewpoints("side", net, "ネット側"))
     assert ways["ネット側"] == [net, 0, 0] and ways["後ろ"] == [-net, 0, 0]
     assert next(iter(ways.values())) == [0, 0, 1]                       # 1つ目は、撮ったカメラから見た向き
 
@@ -256,8 +259,8 @@ def test_a_video_from_behind_is_told_from_one_from_the_front(kind, hand):
 
 def test_a_serve_gets_more_room_above_the_head():
     clip, ph = _clip()
-    (x, y, w, h), thumb, scale = C.windows(clip, ph)
-    (x2, y2, w2, h2), thumb2, _ = C.windows(clip, ph, above=3.1)
+    (x, y, w, h), thumb, scale = C.windows(clip, ph["contact"])
+    (x2, y2, w2, h2), thumb2, _ = C.windows(clip, ph["contact"], above=3.1)
     assert (x2, w2) == (x, w) and y2 + h2 == pytest.approx(y + h, abs=2)     # 幅と、床の位置は変わらない
     assert (h2 - h) / scale == pytest.approx(3.1 - C.ABOVE, abs=0.02)
     assert (thumb2[3] - thumb[3]) / scale == pytest.approx(C.THUMB_ABOVE * (3.1 - C.ABOVE), abs=0.02)
@@ -267,7 +270,7 @@ def test_a_serve_gets_more_room_above_the_head():
 def test_the_video_window_moves_only_as_far_as_it_must(run):
     """腰を真ん中に置く。走り込んで枠から出るときだけ、決めた幅の中でずらす。"""
     clip, ph = _clip(run=run)
-    (x, y, w, h), _, scale = C.windows(clip, ph)
+    (x, y, w, h), _, scale = C.windows(clip, ph["contact"])
     seen = C.on_video(clip)
     off = (seen[ph["contact"], S.PELVIS, 0] - (x + w / 2)) / scale
     assert w / scale == pytest.approx(2 * C.VIDEO_HALF, abs=0.02) and h / scale == pytest.approx(C.BELOW + C.ABOVE, abs=0.02)
@@ -282,9 +285,9 @@ def test_the_video_window_moves_only_as_far_as_it_must(run):
 def test_a_wide_reference_gets_the_same_window_and_a_narrow_one_is_left_as_it_is():
     """横長のお手本を元の幅のまま出すと、その画面だけが大きくなり、生徒の画面が小さくなる。"""
     clip, ph = _clip()
-    assert C.windows(clip, ph, whole=True) == C.windows(clip, ph)
+    assert C.windows(clip, ph["contact"], whole=True) == C.windows(clip, ph["contact"])
     narrow = {**clip, "size": (608, 1080)}                               # 同じ映像の、真ん中だけ
-    (x, _, w, _), _, scale = C.windows(narrow, ph, whole=True)
+    (x, _, w, _), _, scale = C.windows(narrow, ph["contact"], whole=True)
     assert (x, w) == (0, 608) and w / scale < 2 * C.VIDEO_HALF
 
 
@@ -292,7 +295,7 @@ def test_the_body_lands_on_the_picture_with_the_lens_it_was_made_with():
     """24mm で復元したものを既定のレンズで戻すと、映像の枠が人から外れる。"""
     clip, ph = _clip()
     near = {**clip, "focal": focal_px(1920, 1080, 24)}
-    (_, _, w, _), _, scale = C.windows(near, ph)
+    (_, _, w, _), _, scale = C.windows(near, ph["contact"])
     assert w / scale == pytest.approx(2 * C.VIDEO_HALF, abs=0.02)
     a, b = (np.ptp(C.on_video(c)[ph["contact"], :, 1]) for c in (near, clip))
     assert a / b == pytest.approx(24 / np.hypot(36, 24))
@@ -302,11 +305,61 @@ def test_a_player_who_never_stops_can_still_be_shown():
     """着いた足が無くても、床の高さを決めて作れること。"""
     clip, ph = _clip(run=3.0, stop=False)
     assert not clip["held"]["runs"]
-    (_, y, _, h), _, scale = C.windows(clip, ph)
+    (_, y, _, h), _, scale = C.windows(clip, ph["contact"])
     lowest = C.on_video(clip)[ph["contact"], [S.L_FOOT, S.R_FOOT], 1].max()
     assert (y + h - lowest) / scale == pytest.approx(C.BELOW, abs=0.06)
     _, V = surface.place(clip["held"], 0.0, 0.0, 6.0)
     assert np.median(V[..., 1].min(1)) == pytest.approx(0, abs=1e-6)
+
+
+# -- マウンド（傾いた地面）での投球 ----------------------------------------------------
+PITCH = domains.get("baseball_pitch")
+
+
+def _pitch(hand="right", slope=0.12):
+    """横から撮った1球。(1本ぶんの復元, 答え, 捕手が画面の右なら 1)"""
+    J, T = filmed_pitch(hand, fps=FPS, slope=slope)
+    held = surface.hold_feet(J, _skin(J), FPS)
+    way = C.toward("side", J, T["lift"], T["release"], hand == "right")
+    down = partial(PITCH.on_the_ground, T["throwing_side"], T)
+    return {"joints": J, "size": (1920, 1080), "focal": focal_px(1920, 1080), "held": C.planted(held, down)}, T, way, held
+
+
+@pytest.mark.parametrize("hand, home", [("right", 1), ("left", -1)])
+def test_the_leg_held_up_is_not_taken_for_a_foot_on_the_ground(hand, home):
+    """上げた足が映像の上で止まっていても、床の高さと傾きに使わないこと。投げたあとの軸足も、浮いているかもしれないので使わない。"""
+    clip, T, way, before = _pitch(hand)
+    lead, pivot = (0, 1) if hand == "right" else (1, 0)
+    when = lambda held, leg: [("前" if (a + b) / 2 < T["lift"] else "後" if a > T["foot_contact"] - 5 else "上") for k, a, b in held["runs"] if k == leg]
+    assert way == home and when(before, lead) == ["前", "上", "後"] and when(before, pivot) == ["上", "後"]
+    assert when(clip["held"], lead) == ["前", "後"] and when(clip["held"], pivot) == ["上"]            # 軸足は、投げるまでずっと着いている
+    assert len(clip["held"]["runs"]) == len(clip["held"]["spots"]) == 3
+
+
+@pytest.mark.parametrize("slope", [0.0, 0.12, 0.2])
+@pytest.mark.parametrize("hand", ["right", "left"])
+def test_the_mound_is_tilted_and_the_body_is_not(hand, slope):
+    """床を平らにすると、体のほうが傾いて見える。床を、足を置いた場所に合わせて傾けること。"""
+    clip, T, way, _ = _pitch(hand, slope)
+    camera, down = C.ground([clip], [way], True)
+    assert down == pytest.approx(slope, abs=0.01) and camera == 0
+    assert C.ground([clip], [way], False)[1] == 0
+    r, held = T["release"], clip["held"]
+    x, z = held["joints"][r, S.PELVIS, [0, 2]]
+    level = surface.standing(held, r)[0] - x
+    J, V = surface.place(held, camera, x, z, -down * way, level)
+    for leg, a, b in held["runs"]:
+        toe = V[a:b, held["where"][0] == surface.BONES.index(S.LEGS[leg][2:])]
+        assert np.abs((toe[..., 1] + down * way * (toe[..., 0] - level)).min(1)).max() < 0.015            # 傾いた床に、ちょうど乗っている
+    trunk = lambda X: X[r, S.NECK] - X[r, S.PELVIS]
+    np.testing.assert_allclose(trunk(J), trunk(held["joints"]) * [1, -1, -1], atol=1e-6)
+
+
+def test_the_floor_is_measured_under_the_foot_that_stands():
+    clip, T, *_ = _pitch(slope=0.2)
+    held, height = clip["held"], lambda f: surface.standing(clip["held"], f)[1]
+    assert height(T["release"]) - height(5) == pytest.approx(0.2 * T["stride_cm"] / 100, abs=0.03)       # 前足は、軸足より低いところに着く
+    assert surface.standing({**held, "runs": [], "spots": held["spots"][:0]}, 5)[1] == held["vertices"][5][:, 1].max()
 
 
 @pytest.mark.parametrize("box", [[100, 50, 400, 300], [-60, -40, 400, 300], [500, 300, 400, 300]])

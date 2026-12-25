@@ -146,7 +146,7 @@ def test_a_swing_with_the_wrong_side_is_pointed_out(name):
     ses[1]["swings"][1]["metrics"][d.side_key] = "L"
     ses[1]["swings"][3]["metrics"][d.side_key] = "L"
     (why,) = P.comparable(*ses)
-    assert "今回の2・4本目" in why
+    assert f"今回の2・4{d.unit}目" in why
 
 
 def test_reasons_use_words_people_know():

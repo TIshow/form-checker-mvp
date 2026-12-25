@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
-from core import compute_com, detect_up_axis
+from core import Kinematics, compute_com, detect_up_axis
 from core.convert import SMPL24_FROM_MHR70, mhr70_to_smpl24, verify_mhr_names
-from tests.synth import synth_serve
+from tests.synth import synth_pitch, synth_serve
 
 
 def test_com_derived_from_joints_is_anatomical():
@@ -17,6 +18,15 @@ def test_com_derived_from_joints_is_anatomical():
     h = com[:, up_ax] * up_sign
     assert 0.5 < h.min() < 1.5
     assert up_ax == 1 and up_sign == 1.0
+
+
+def test_stature_does_not_depend_on_the_posture():
+    """足を上げていても、前へ倒れていても、身長は同じ。頭の関節の高さより、頭のてっぺんと足の裏の分だけ高い。"""
+    J, T = synth_pitch()
+    whole = Kinematics(J).stature()
+    assert whole == pytest.approx(1.14 * (0.45 + 0.45 + 0.68), abs=0.01)
+    for part in (J[:5], J[T["lift"] - 3:T["lift"] + 3], J[T["release"]:]):
+        assert Kinematics(part).stature() == pytest.approx(whole, abs=0.01)
 
 
 # --------------------------------------------------------------------------

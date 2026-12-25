@@ -246,39 +246,74 @@ def synth_standing(offsets, tilt_deg=0.0):
     return J
 
 
-def synth_pitch(n=80, fps=24.0, mound_drop=0.20):
-    """合成の投球。**踏み出し足が軸足より低く着く**（マウンドの傾斜）。
+#: 左右の関節を入れ替えた並び
+SWAP = [0, 2, 1, 3, 5, 4, 6, 8, 7, 9, 11, 10, 12, 14, 13, 15, 17, 16, 19, 18, 21, 20, 23, 22]
+#: 投球を撮るカメラの位置 -> (画面の右, 画面の奥)。値は (捕手側, 三塁側) の成分。side は三塁側から（右投げの胸が見える側）、back は一塁側から
+PITCH_CAMERAS = {"side": ((1, 0), (0, -1)), "back": ((-1, 0), (0, 1)), "front": ((0, -1), (-1, 0)), "behind": ((0, 1), (1, 0))}
 
-    高さで接地を判定していたときは、これで接地が取れなかった。
+
+def synth_pitch(hand: str = "right", camera: str = "side", fps: float = 24.0, slope: float = 0.12, side: float = 20.0, up: int = -1):
+    """投球を模した (関節列, 答え) を返す。足を上げて止まり、slope の割合で下る面へ踏み出して、投げる。
+
+    カメラから見た座標（`synth_stroke` と同じ）。左投げは、右投げを左右に写したもの（カメラも、反対の塁側へ移る）。
+    答えのうち lean は、時刻 [秒] から体の傾き [°] を出す関数。
     """
-    J = np.zeros((n, 24, 3))
-    for j, h in {0: .95, 1: .90, 2: .90, 3: 1.05, 6: 1.15, 9: 1.25, 12: 1.45,
-                 13: 1.42, 14: 1.42, 15: 1.65, 16: 1.40, 17: 1.40,
-                 18: 1.15, 19: 1.15, 20: .92, 21: .92, 22: .86, 23: .86}.items():
-        J[:, j, 1] = h
-    J[:, [1, 13, 16, 18, 20, 22], 0] = -0.18
-    J[:, [2, 14, 17, 19, 21, 23], 0] = 0.18
+    top, go, contact = 1.1, 1.3, 2.5                                    # 足がいちばん上がる、踏み出し始める、着く [秒]
+    release = contact + 1 / 6
+    stride, elbow_line, sweep, tau = 1.1, 0.05, 210.0, 0.02
+    fast = release + 0.5 / fps                                          # 手首が最も速いのは、release のコマと次のコマの間
+    lean = lambda t: float(np.interp(t, [go, contact, contact + 0.02, release + 0.1], [0, -10, -10, 50]))
 
-    lift, contact, release = 12, int(n * 0.70), int(n * 0.70) + 3
-    t = np.arange(n)
-    # 軸足(右)はプレート上で固定
-    J[:, 5, 1], J[:, 8, 1], J[:, 11, 1] = .50, .08, .02
-    J[:, [5, 8, 11], 0] = 0.18
-    # 踏み出し足(左)は上がって前へ出て、接地したら止まる。着地点は軸足より低い
-    fwd = np.clip((t - lift) / (contact - lift), 0, 1) ** 1.4 * 1.35
-    up = np.where(t < lift, 0.0,
-                  np.clip(np.sin(np.pi * np.clip((t - lift) / (contact - lift), 0, 1)), 0, 1) * 0.55)
-    drop = np.clip((t - lift) / (contact - lift), 0, 1) * mound_drop
-    for j, base in ((4, .50), (7, .08), (10, .02)):
-        J[:, j, 1] = base + up - drop
-        J[:, j, 0] = -0.18
-        J[:, j, 2] = fwd
-    J[:, 0, 2] = fwd * 0.45                       # 骨盤も前へ
-    # 投球腕(右手首)はリリースで最速
-    swing = np.exp(-((t - release) / 2.2) ** 2)
-    J[:, 21, 2] = swing * 1.1
-    J[:, 21, 1] = .92 + swing * 0.55
-    return J, lift, contact, release, fps
+    def pose(t):
+        """1つの瞬間の、右投げの姿勢。並びは (捕手側, 高さ, 三塁側)。"""
+        P = np.zeros((24, 3))
+        u = np.clip((t - go) / (contact - go), 0, 1) ** 1.4
+        throw, after = (np.clip((t - since) / 0.4, 0, 1) for since in (contact, release))
+        spin, hips = np.radians(np.interp(t, [contact - 0.05, release], [0, 100])), np.radians(np.interp(t, [go, contact], [0, 80]))
+        around = lambda r, a: r * np.array([np.cos(a), 0, -np.sin(a)])      # 上から見て、グラブ側が捕手側から一塁側へ回る
+        ahead = 0.10 + 0.45 * u + 0.25 * throw
+        P[S.PELVIS] = [ahead, 0.95 - 0.20 * u - slope * ahead, 0]
+        axis = np.array([np.tan(np.radians(lean(t))), 1, -np.tan(np.radians(np.interp(t, [contact, release], [0, side])))])
+        axis /= np.linalg.norm(axis)
+        for j, d in ((S.SPINE1, .12), (S.SPINE2, .25), (S.SPINE3, .37), (S.NECK, .50), (S.HEAD, .68)):
+            P[j] = P[S.PELVIS] + d * axis
+        across = around(1, spin) - (around(1, spin) @ axis) * axis
+        across /= np.linalg.norm(across)
+        mid = P[S.PELVIS] + 0.45 * axis
+        P[S.L_SHOULDER], P[S.R_SHOULDER] = mid + 0.18 * across, mid - 0.18 * across
+        P[S.L_COLLAR], P[S.R_COLLAR] = mid + 0.08 * across, mid - 0.08 * across
+        P[S.L_HIP], P[S.R_HIP] = P[S.PELVIS] + around(0.09, hips), P[S.PELVIS] - around(0.09, hips)
+        # 踏み出す足は、上げたところで一度止まってから前へ出て、着いたら動かない。軸足は、着くまでは置いたまま
+        lift = 0.62 * np.exp(-((t - top) / 0.45) ** 4)
+        x, drag = 0.25 + (stride - 0.25) * u, 0.3 * after
+        P[S.L_ANKLE] = [x, 0.08 - slope * x + lift, 0.5 * lift]
+        P[S.R_ANKLE] = [drag, 0.08 - slope * drag + 0.1 * np.sin(np.pi * after), 0]
+        P[S.L_FOOT] = P[S.L_ANKLE] + [0.12 * u, -0.06 - slope * 0.12 * u, 0.12 * (1 - u)]
+        P[S.R_FOOT] = P[S.R_ANKLE] + [0, -0.06, 0.12]
+        P[S.L_KNEE] = _bend(P[S.L_HIP], P[S.L_ANKLE], 0.45, np.array([0.4, 1.0, 0.6]))
+        P[S.R_KNEE] = _bend(P[S.R_HIP], P[S.R_ANKLE], 0.45, np.array([0.6, 0, 0.8]))
+        # 投げる腕は、肘を両肩の線より elbow_line だけ上に置き、前腕を立てた形のまま、肩を中心に前へ回る
+        line = np.array([across[0], across[1], 0]) / np.hypot(*across[:2])
+        over = np.array([-line[1], line[0], 0]) * np.sign(line[0] or 1)
+        phi = np.radians(sweep) * _sigmoid(t, fast, tau)
+        turn = np.array([[np.cos(phi), np.sin(phi), 0], [-np.sin(phi), np.cos(phi), 0], [0, 0, 1]])
+        if phi > np.radians(1):                                         # 回り始めたら、肩の線にはもう合わせない
+            line, over = np.array([1.0, 0, 0]), np.array([0, 1.0, 0])
+        for j, v in ((S.R_ELBOW, -0.28 * line + elbow_line * over), (S.R_WRIST, -0.30 * line + (elbow_line + 0.25) * over),
+                     (S.R_HAND, -0.31 * line + (elbow_line + 0.33) * over)):
+            P[j] = P[S.R_SHOULDER] + turn @ v
+        for j, v in ((S.L_ELBOW, [0.16, -0.2, 0.1]), (S.L_WRIST, [0.06, -0.05, 0.25]), (S.L_HAND, [0.02, 0, 0.32])):
+            P[j] = P[S.L_SHOULDER] + v
+        return P
+
+    P = np.stack([pose(i / fps) for i in range(int(3.4 * fps))])
+    (rx, rz), (dx, dz) = PITCH_CAMERAS[camera]
+    J = np.stack([-up * (rx * P[..., 0] + rz * P[..., 2]), up * P[..., 1], dx * P[..., 0] + dz * P[..., 2]], -1)
+    if hand == "left":
+        J = J[:, SWAP] * [-1, 1, 1]
+    frames = {"lift": round(top * fps), "foot_contact": round(contact * fps), "release": round(release * fps)}
+    return J, {**frames, "throwing_side": "R" if hand == "right" else "L", "stride_cm": stride * 100, "elbow_line_cm": elbow_line * 100,
+               "lean": lean, "side": side}
 
 
 def synth_batting(n=72, fps=24.0, stride_m=0.30):
@@ -320,6 +355,12 @@ def filmed_serve(fps=30.0, contact=1.21, dur=1.9):
     first = round((T_CONTACT - contact) * fps)
     J = synth_serve(fps=fps)[0][first:first + int(dur * fps)] * [1, -1, -1]
     return J - J[0, S.PELVIS] + [0, 0, 6]
+
+
+def filmed_pitch(hand="right", camera="side", **kw):
+    """6m 先のマウンドからの1球。カメラ座標。(関節, 正解)"""
+    J, T = synth_pitch(hand, camera, **kw)
+    return J - J[0, S.PELVIS] + [0, 0, 6], T
 
 
 def filmed(slope=0.0, shake=0.0, camera="side_right", **kw):

@@ -69,7 +69,7 @@ def scenes(coach: dict, ses: dict, folder: Path) -> list[dict]:
         m, J = sw["metrics"], steady(np.load(folder / sw["file"]), ses["fps"], ses["method"])
         side = SIDED["wrist"][0 if m.get(d.side_key) == "R" else 1]
         out.append({**s, "pose": progress.pose_images(J, {"": m["phases"][s["phase"]]})[""], "wrist": side,
-                    "reach": f"{words}{m[key]:.0f}cm" if s["phase"] == "contact" and m.get(key) is not None else ""})
+                    "reach": f"{words}{m[key]:.0f}cm" if s["phase"] == d.key_phase and m.get(key) is not None else ""})
     return out
 
 
@@ -100,7 +100,7 @@ def build_reports(student: str, before: str | None = None, after: str | None = N
 
         folder = folder_of(student, after, domain, view, store)
         coach = written(folder, b)
-        return {"student": student, "folder": str(folder.relative_to(store)), "domain_label": short(d.label), "view": short(d.views[view]),
+        return {"student": student, "folder": str(folder.relative_to(store)), "domain_label": short(d.label), "unit": d.unit, "view": short(d.views[view]),
                 "method": b["method"], "fps": b["fps"], "comment": comment, "note": note,
                 "coach": coach and {**coach, "scenes": scenes(coach, b, folder)},
                 "phase_labels": d.phase_labels, "before": side(a) if a else None, "after": side(b), **res}

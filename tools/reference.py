@@ -29,7 +29,7 @@ def main() -> None:
     ap.add_argument("--shot", type=float, help="撮ったときの、1秒あたりの枚数。付けなければ、動画ファイルのもの")
     ap.add_argument("--start", type=float, default=0.0, help="使うところの始め [秒]")
     ap.add_argument("--end", type=float, help="使うところの終わり [秒]。付けなければ最後まで")
-    ap.add_argument("--contact", type=float, help="打点 [秒]。そのコマを必ず残し、直した動画での時刻を出す")
+    ap.add_argument("--contact", type=float, help="打点（投球なら、リリース） [秒]。そのコマを必ず残し、直した動画での時刻を出す")
     ap.add_argument("--lens", type=float, help="撮ったレンズ [mm、35mm 判換算]。付けなければ、カメラが動いたときの絵の歪みから見積もる")
     args = ap.parse_args()
     if not args.video.is_file():

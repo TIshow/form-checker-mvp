@@ -11,6 +11,7 @@ import pytest
 
 from pipeline import uploads
 from pipeline.video import ffmpeg
+from web import devserver
 from web.devserver import DevHandler, Server, pages
 
 
@@ -22,7 +23,7 @@ def _put(path, obj):
 def test_the_list_shows_what_can_be_opened(tmp_path):
     assert pages(tmp_path) == []
     for name, date in (("fore", "2026-12-03"), ("old", "2026-10-18")):          # あとから作り直しても、撮った日の順に並ぶ
-        _put(tmp_path / f"compare/{name}/set.json", {"title": "テニス フォアハンド", "student": "s01", "date": date, "view": "横",
+        _put(tmp_path / f"compare/{name}/set.json", {"title": "テニス フォアハンド", "student": "s01", "date": date, "view": "横", "one": "打球", "unit": "本",
                                                      "mine": {"clips": [{"id": "mine_1"}, {"id": "mine_2"}]}, "ref": {"label": "お手本A"}})
     _put(tmp_path / "lessons/s01/report.json", {"reports": [
         {"student": "s01", "domain_label": d, "view": "横", "after": {"date": "2026-12-03"}} for d in ("フォア", "バック")]})
@@ -36,20 +37,23 @@ def test_the_list_shows_what_can_be_opened(tmp_path):
 
 
 def test_a_page_without_a_reference_is_listed_as_the_players_own(tmp_path):
-    for n, words in ((3, "本人の打球を並べる"), (1, "1本を見る")):
-        _put(tmp_path / "compare/own/set.json", {"title": "テニス バックハンド", "student": "s01", "date": "2026-12-03", "view": "横",
+    for one, unit, n, words in (("打球", "本", 3, "本人の打球を並べる"), ("打球", "本", 1, "1本を見る"), ("投球", "球", 1, "1球を見る")):
+        _put(tmp_path / "compare/own/set.json", {"title": "動き", "student": "s01", "date": "2026-12-03", "view": "横", "one": one, "unit": unit,
                                                  "mine": {"clips": [{"id": f"mine_{i + 1}"} for i in range(n)]}, "ref": None})
-        assert [p["title"] for p in pages(tmp_path)] == [f"テニス バックハンド　{words}"]
+        (page,) = pages(tmp_path)
+        assert page["title"] == f"動き　{words}" and f"{n}{unit}" in page["sub"]
 
 
 def test_unfinished_videos_come_first_and_finished_ones_last(tmp_path):
     _put(tmp_path / "lessons/s01/report.json", {"reports": [
         {"student": "s01", "domain_label": "フォア", "view": "横", "after": {"date": "2026-12-03"}}]})
     job = {"id": "x", "name": "a.MOV", "running": None, "error": None, "state": "ready"}
-    who = {"student": "s01", "date": "2026-12-03"}
-    out = pages(tmp_path, [job, {**job, **who, "state": "done"}, {**job, **who, "state": "found", "running": "build"}, {**job, **who, "error": "だめ"}])
-    assert [p["group"] for p in out] == ["途中の動画"] * 3 + ["生徒に渡すレポート", "解析が済んだ動画"]
-    assert [p["sub"] for p in out[:3]] == ["撮り方を選ぶところです", "生徒 s01　2026-12-03　3Dにして解析しています", "生徒 s01　2026-12-03　途中で止まりました"]
+    who = {"student": "s01", "date": "2026-12-03", "sport": "tennis"}
+    out = pages(tmp_path, [job, {**job, **who, "state": "done"}, {**job, **who, "state": "found", "running": "build"}, {**job, **who, "error": "だめ"},
+                           {**job, **who, "sport": "pitching", "running": "find"}])
+    assert [p["group"] for p in out] == ["途中の動画"] * 4 + ["生徒に渡すレポート", "解析が済んだ動画"]
+    assert [p["sub"] for p in out[:4]] == ["撮り方を選ぶところです", "生徒 s01　2026-12-03　3Dにして解析しています", "生徒 s01　2026-12-03　途中で止まりました",
+                                           "生徒 s01　2026-12-03　投球を探しています"]
     assert out[0]["href"] == "upload.html?id=x" and out[0]["thumb"] == "uploads/x/poster.jpg"
 
 
@@ -60,6 +64,7 @@ def ask(monkeypatch, tmp_path):
     for name in ("UPLOADS", "LESSONS", "PAGES", "OUTPUT"):
         monkeypatch.setattr(uploads, name, tmp_path / name.lower())
     monkeypatch.setattr(DevHandler, "log_message", lambda *a: None)
+    monkeypatch.setattr(devserver, "WEB", tmp_path / "web")       # 手元の生徒のデータは読まない
     (tmp_path / "web").mkdir()                                    # 入れた動画は、配るフォルダの外にある
     server = Server(("127.0.0.1", 0), functools.partial(DevHandler, directory=str(tmp_path / "web")))
     threading.Thread(target=server.serve_forever, daemon=True).start()

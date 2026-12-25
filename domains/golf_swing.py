@@ -49,7 +49,9 @@ class GolfSwing(NotImplementedDomain):
                         "lead_knee_at_impact_deg", "x_factor_at_top_deg",
                         "spine_tilt_change_deg")
     views = {"face_on": "正面", "down_the_line": "飛球線の後方"}
-    side_key = "lead_side"
+    side_key, side_label = "lead_side", "目標側の足"
+    key_phase = "impact"
+    one = "スイング"
     #: テイクバックはアドレスとほぼ同じ姿勢なので描かない
     report_phases = ("address", "top", "impact", "finish")
     #: その向きから撮ると測れない量。前傾は正面だと奥行き方向になる

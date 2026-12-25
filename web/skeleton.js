@@ -37,7 +37,7 @@ export function createPane(host, color, fov) {
   scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 1.2));
   const key = new THREE.DirectionalLight(0xffffff, 1.0);
   key.position.set(2, 3, 2);
-  scene.add(key, new THREE.GridHelper(4, 8, 0x333a44, 0x222831));
+  scene.add(key);
 
   const skel = new THREE.Group();
   scene.add(skel);

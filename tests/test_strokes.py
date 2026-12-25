@@ -1,22 +1,27 @@
 """ラリーから1人の打球を見つけ、フォア・バック・サーブに分けて測る。"""
 import io
 import json
+import re
 import subprocess
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 import analysis
+import domains
 from analysis import progress as P
 from core import skeleton as S
+from domains.sports import SPORT_OF, SPORTS, VIEWS
 from domains.tennis_stroke import stroke_of
 from pipeline import people, reconstruction, records, report
 from pipeline import strokes as F
-from tests.synth import CAMERAS, filmed_serve, synth_stroke
+from tests.synth import CAMERAS, filmed_pitch, filmed_serve, synth_pitch, synth_serve, synth_stroke
 
 KINDS, HANDS = ("forehand", "backhand"), ("right", "left")
+TENNIS, PITCHING = SPORTS["tennis"], SPORTS["pitching"]
 
 
 def _measure(J, T, kind, fps=60.0, **kw):
@@ -120,7 +125,7 @@ def test_a_backhand_among_forehands_is_pointed_out():
     assert "今回の3本目" in P.comparable(*ses)[0]
 
 
-@pytest.mark.parametrize("view", F.VIEWS)
+@pytest.mark.parametrize("view", VIEWS)
 def test_five_strokes_are_enough_for_a_verdict(view):
     """指標を増やしすぎると、補正で「何が起きても本数不足」になる。テーマを決めない回でも判定できること。"""
     for kind in KINDS:
@@ -195,9 +200,45 @@ def test_only_the_players_own_hits_are_taken():
     t, xy = _rally()
     late = F.sound_delay(150, 1920)
     sound = F.hits(_sound([3.0 + late, 5.0, 7.0 + late], 11), 22050)
-    got = F.strokes(t, xy, sound, 1920, 1080, "behind", "right")
+    got = F.strokes(t, xy, sound, 1920, 1080, TENNIS, "behind", "right")
     assert [(c["kind"], c["problem"]) for c in got] == [("forehand", None), ("backhand", None)]
-    assert [c["contact"] for c in got] == pytest.approx([3.0, 7.0], abs=0.01)      # 音の遅れを戻している
+    assert [c["at"] for c in got] == pytest.approx([3.0, 7.0], abs=0.01)           # 音の遅れを戻している
+
+
+@pytest.mark.parametrize("hand", HANDS)
+def test_pitches_are_found_without_sound(hand):
+    """5秒と13秒に投げる。間に、腕を軽く回す（投球の3分の1の速さ）。1球を二重に数えず、リリースのあたりを指すこと。"""
+    J, T = synth_pitch(hand, fps=30.0)
+    back = np.linspace(0, 1, 45)[:, None, None]
+    J = np.concatenate([J, J[-1:] * (1 - back) + J[:1] * back])                    # 投げ終わってから、元の場所へ歩いて戻る
+    whole, r, wrist = np.repeat(J[:1], 18 * 30, axis=0), T["release"], S.R_WRIST if hand == "right" else S.L_WRIST
+    for at in (5, 13):
+        whole[at * 30 - r:at * 30 - r + len(J)] = J
+    turn = np.arange(60) / 60 * 2 * np.pi
+    whole[270:330, wrist] += 0.35 * np.c_[np.cos(turn) - 1, np.sin(turn), 0 * turn]
+    t, xy = np.arange(len(whole)) / 30, _seen(whole)
+    got = F.strokes(t, xy, None, 1920, 1080, PITCHING, "side", hand)
+    assert [(c["kind"], c["problem"]) for c in got] == [("pitch", None)] * 2 and "sound" not in got[0]
+    assert [c["at"] for c in got] == pytest.approx([5, 13], abs=2 / 30)
+    assert F.arm_speed(t, xy)[270:330].max() > 1                                   # 回した腕は、見えてはいる
+
+
+@pytest.mark.parametrize("name", SPORT_OF)
+def test_each_clip_is_long_enough_for_everything_that_is_shown(name):
+    """切り出した1本に、画面に出す局面がすべて入ること。"""
+    d, (kind,) = domains.get(name), [k for k in SPORTS[SPORT_OF[name]].kinds.values() if k.domain == name]
+    J = {"tennis_serve": lambda: synth_serve(fps=60)[0], "baseball_pitch": lambda: synth_pitch(fps=60)[0]}.get(
+        name, lambda: synth_stroke(name.split("_")[1])[0])()
+    ph = analysis.analyze(J, 60.0, name)[0]["phases"]
+    first, last = (ph[k] / 60 - ph[d.key_phase] / 60 for k in (d.report_phases[0], d.report_phases[-1]))
+    assert first > -kind.before and last < kind.after and d.key_phase in d.report_phases
+    assert set(d.views) <= set(VIEWS) and d.one and d.unit and d.target
+
+
+def test_the_screen_explains_every_sport():
+    """スポーツを足したのに、撮り方の説明を書き忘れると、画面が開かない。"""
+    guide = (Path(F.__file__).parents[1] / "web/upload.js").read_text().split("const GUIDE = {")[1].split("\n};")[0]
+    assert set(re.findall(r"^  (\w+): \{$", guide, re.M)) == set(SPORTS)
 
 
 @pytest.mark.parametrize("why, spoil", [
@@ -208,15 +249,15 @@ def test_only_the_players_own_hits_are_taken():
 ])
 def test_strokes_that_cannot_be_rebuilt_are_set_aside(why, spoil):
     t, xy = _rally()
-    assert F.problem(t, xy, 3.0, 1920, "forehand", "behind") is None
+    assert F.problem(t, xy, 3.0, 1920, "tennis_forehand", "behind") is None
     spoil(xy)
-    assert why in F.problem(t, xy, 3.0, 1920, "forehand", "behind")
+    assert why in F.problem(t, xy, 3.0, 1920, "tennis_forehand", "behind")
 
 
 def test_a_serve_from_the_front_is_set_aside():
     """前から撮ったサーブは、測り方を決めていない。クラウドに送る前に分かること。"""
     t, xy = _rally()
-    why = {view: F.problem(t, xy, 3.0, 1920, "overhead", view) for view in F.VIEWS}
+    why = {view: F.problem(t, xy, 3.0, 1920, "tennis_serve", view) for view in VIEWS}
     assert "横か後ろから" in why.pop("front") and set(why.values()) == {None}
 
 
@@ -224,9 +265,21 @@ def test_the_small_picture_of_a_serve_leaves_room_for_the_racket():
     """伸ばした手が切れず、その上にも余白が残ること。合成した人は胴が短い（0.42m）ので、実際の人ではこの倍ほど空く。"""
     J = filmed_serve(60)
     P = _seen(J, torso_px=100)
-    c = {"start": 0.0, "end": (len(J) - 1) / 60, "kind": "overhead"}
-    top = F.window(np.arange(len(J)) / 60, P, c, 1920, 1080)[1] * 1080
+    c = {"start": 0.0, "end": (len(J) - 1) / 60}
+    top = F.window(np.arange(len(J)) / 60, P, c, TENNIS.about("overhead"), 1920, 1080)[1] * 1080
     assert (np.nanmin(P[:, F.WRISTS, 1]) - top) / (100 / 0.42) > 0.25
+
+
+@pytest.mark.parametrize("torso_px", [60, 130, 200])
+def test_the_small_picture_holds_the_whole_pitch(torso_px):
+    """横へ大きく動いても、始めから終わりまで体が切れないこと。大きく写っていて正方形に収まらなければ、横長に切り出す。"""
+    J, _ = synth_pitch(fps=60.0)
+    P = _seen(J - [0.6, 0, 0], torso_px=torso_px)
+    x, y, w, h = F.window(np.arange(len(J)) / 60, P, {"start": 0.0, "end": (len(J) - 1) / 60}, PITCHING.about("pitch"), 1920, 1080)
+    box = np.array([[x, y], [x + w, y + h]]) * [1920, 1080]
+    seen = np.clip(P, 0, [1920, 1080])
+    assert (seen >= box[0] - 1e-6).all() and (seen <= box[1] + 1e-6).all()
+    assert (w * 1920 > h * 1080 + 1) == (torso_px == 200)
 
 
 def test_a_passer_by_does_not_take_over():
@@ -264,17 +317,21 @@ def rally(monkeypatch, tmp_path):
     made, sent, folder = {}, [], tmp_path / "clips"
     folder.mkdir()
 
-    def cut(*strokes, stranger=(), view="side"):
+    def cut(*strokes, stranger=(), view="side", sport="tennis"):
         rows = []
         for n, (real, guess) in enumerate(strokes, 1):
-            J, T = (filmed_serve(), {"contact": 1.21}) if real == "serve" else synth_stroke(real or "forehand", camera="side_right", fps=30.0)
+            if real in HANDS:                                # 投球。投げる手を渡す
+                J, T = filmed_pitch(real, fps=30.0)
+                T["contact"] = T["release"] / 30
+            else:
+                J, T = (filmed_serve(), {"contact": 1.21}) if real == "serve" else synth_stroke(real or "forehand", camera="side_right", fps=30.0)
             J = (J if real else J[:1].repeat(len(J), axis=0)) + np.random.default_rng(n).normal(0, 0.001, J.shape)
             name = f"{n:02d}_{guess or 'unknown'}.mp4"
             (folder / name).write_bytes(bytes([n]))
             box = [0, 0, 300, 1080] if n in stranger else [800, 200, 1200, 1000]
             made[name] = {"s3_joints.npy": J, "s3_boxes.npy": np.array([box] * len(J), float)}
-            rows.append({"no": n, "kind": guess, "clip": name, "contact_in_clip": T["contact"], "where": [0.5, 0.5]})
-        (folder / "strokes.json").write_text(json.dumps({"mark": "0123456789ab", "view": view, "hand": "right", "fps": 30, "lens_mm": 24, "strokes": rows}))
+            rows.append({"no": n, "kind": guess, "clip": name, "at_in_clip": T["contact"], "where": [0.5, 0.5]})
+        (folder / "strokes.json").write_text(json.dumps({"mark": "0123456789ab", "view": view, "sport": sport, "hand": "right", "fps": 30, "lens_mm": 24, "strokes": rows}))
 
     @contextmanager
     def fake(parts):
@@ -292,7 +349,7 @@ def rally(monkeypatch, tmp_path):
     monkeypatch.setattr(reconstruction, "person_boxes", lambda v: np.zeros((1, 4)))
     for module in (reconstruction, records):
         monkeypatch.setattr(module, "video_info", lambda p: {"seconds": 1.9, "fps": 30.0, "width": 1920, "height": 1080})
-    run = lambda drop=(), **kw: {ses["domain"][7:]: ses for ses in records.add_clips(
+    run = lambda drop=(), **kw: {ses["domain"].split("_")[1]: ses for ses in records.add_clips(
         "s01", "2026-12-24", folder, "sam3d", set(drop), store=tmp_path / "store", **kw)}
     return SimpleNamespace(cut=cut, run=run, sent=sent, store=tmp_path / "store")
 
@@ -345,9 +402,20 @@ def test_a_long_rally_is_sampled_evenly():
     """上限を超えたら、始めの数本ではなく、始めから終わりまで均等に選ぶ。"""
     many = [{"no": n, "kind": "forehand", "clip": f"{n:02d}_forehand.mp4"} for n in range(1, 21)]
     many.append({"no": 21, "kind": "forehand", "clip": None})           # 切り出せなかったもの
-    assert [c["no"] for c in records.pick(many, set(), 5)] == [1, 6, 11, 15, 20]
+    assert [c["no"] for c in records.pick(many, set(), 5, TENNIS)] == [1, 6, 11, 15, 20]
     with pytest.raises(SystemExit, match="99"):
-        records.pick(many, {99}, 5)
+        records.pick(many, {99}, 5, TENNIS)
+
+
+def test_pitches_are_recorded_by_the_3d_motion_alone(rally, capsys):
+    """リリースのコマは3Dの動きから決め、2Dで見つけた時刻は使わない。反対の腕で投げたものは、別の人かもしれないので外す。"""
+    rally.cut(("right", "pitch"), ("right", "pitch"), ("left", "pitch"), sport="pitching")
+    ses = rally.run()["pitch"]
+    said = capsys.readouterr().out
+    assert len(ses["swings"]) == 2 and not any("known" in s for s in ses["swings"]) and "3番は、選んだほうと反対の腕" in said
+    assert ses["domain"] == "baseball_pitch" and [s["metrics"]["phases"]["release"] for s in ses["swings"]] == [80, 80]
+    (made,) = report.build_reports("s01", store=rally.store)
+    assert (made["domain_label"], made["unit"], made["after"]["n"]) == ("野球 投球", "球", 2)
 
 
 # -- 3D復元を確かめる -----------------------------------------------------------

@@ -12,7 +12,7 @@ from analysis import lesson_coach as L
 from analysis import progress as P
 from domains.tennis_forehand_evidence import EVIDENCE, PAPERS
 from pipeline import records, report
-from tests.synth import synth_stroke
+from tests.synth import synth_pitch, synth_stroke
 
 DAY, WHERE = "2026-12-03", ("tennis_forehand", "side")
 
@@ -143,6 +143,24 @@ def test_the_first_lesson_and_later_changes_are_told_as_measured(tmp_path, mater
     turn = next(line for line in text.splitlines() if line.startswith("- ") and "肩の回転: 平均" in line)
     assert "ばらつきを超えて減った" in turn
     assert any("普段のばらつきの範囲内" in line for line in text.splitlines())
+
+
+def test_a_pitch_is_told_in_its_own_words_with_its_own_papers(tmp_path):
+    files = [tmp_path / f"pitch_{i}" / "s3_joints.npy" for i in range(2)]
+    for i, f in enumerate(files):
+        f.parent.mkdir()
+        np.save(f, synth_pitch(fps=60.0)[0] + [0, 0, 6 + i])
+    ses = records.add("p01", DAY, "side", 60.0, files, "baseball_pitch", store=tmp_path / "store")
+    m = L.Material(ses, P.table(ses), *domains.evidence("baseball_pitch"))
+    text = L.prompt(m)
+    assert "野球 投球、2球。横から撮影。投げる腕は右" in text and "| 1球目 | 2球目 |" in text and "release=リリース" in text
+    assert not any(word in text for word in ("打球", "打点", "打つ", "ラケット", "ネット"))
+    assert m.proven and all(i.startswith("BP-B") for i in m.proven)
+    see = L.schema(m)["properties"]["main"]["properties"]["see"]["items"]["properties"]
+    assert see["stroke"]["enum"] == [1, 2] and see["phase"]["enum"] == ["lift", "foot_contact", "release"]
+
+    one = {**ses, "swings": ses["swings"][:1]}
+    assert "| 2球目 | 平均 | 最小〜最大 |" in text and "平均 |" not in L.prompt(replace(m, session=one, rows=P.table(one)))
 
 
 # -- 生徒に渡すレポートに載せる --------------------------------------------------------

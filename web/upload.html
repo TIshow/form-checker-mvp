@@ -39,10 +39,11 @@
   .plain, .plain:hover { background:none; padding:0; min-height:0; color:var(--soft); text-decoration:underline; text-underline-offset:3px; font-size:14px; } .plain:hover { color:var(--ink); }
   :focus-visible, label:has(input:focus-visible) { outline:2px solid #9cc7f5; outline-offset:2px; } h2:focus-visible { outline:none; }  /* 見出しは、読み上げのために焦点を移すだけ */
   svg.ic { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; flex:none; }
-  .row { display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px; } .push { margin-left:auto; }
+  .row { display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px; } .row:has(> [type=checkbox]) { flex-wrap:nowrap; } .push { margin-left:auto; }
   .bar { height:8px; border-radius:4px; background:var(--raise); overflow:hidden; } .bar i { display:block; height:100%; width:0; border-radius:4px; background:var(--mine); transition:width .8s linear; }
 
   /* 1 動画を入れる */
+  .sport { margin-top:18px; }
   .first { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(0,1fr); gap:16px; margin-top:16px; } .first .block { margin:0; }
   #drop { border:2px dashed #46564f; background:none; display:grid; place-items:center; align-content:center; text-align:center; gap:6px; min-height:380px; }
   #drop.over { border-color:var(--mine); background:#338ced1a; } #drop .ic { width:44px; height:44px; stroke-width:1.3; color:var(--soft); } #drop .main { margin:12px 0 8px; } #drop .bar { width:min(320px, 80%); }
@@ -59,12 +60,12 @@
   .chip:has(:checked) { background:var(--ink); color:var(--bg); font-weight:600; }
   .views { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:10px; }
   .view { position:relative; background:var(--raise); border-radius:10px; padding:10px 14px 12px; font-size:13px; line-height:1.6; color:var(--soft); } .view:hover { background:#2d3934; }
-  .view b { display:block; font-size:15px; color:var(--ink); } .view svg { display:block; width:100%; max-width:150px; height:auto; margin:0 auto 6px; }
+  .field { display:contents; } .view b { display:block; font-size:15px; color:var(--ink); } .view svg { display:block; width:100%; max-width:150px; height:auto; margin:0 auto 6px; }
   .view:has(:checked) { box-shadow:inset 0 0 0 3px var(--ink); } .view text { fill:var(--mute); font-size:11px; }
   #fresh { margin-top:12px; } #fresh p { margin:0; flex:1 1 260px; }
   summary { color:var(--soft); font-size:14px; } details > :not(summary) { margin-top:10px; }
 
-  /* 2 打球を選ぶ */
+  /* 2 使うものを選ぶ */
   .seg { display:inline-flex; background:var(--raise); border-radius:9px; padding:3px; gap:2px; } .seg button { background:none; min-height:36px; padding:4px 14px; border-radius:7px; color:var(--soft); font-size:14px; }
   .seg button:hover { background:#34413b; } .seg button[aria-pressed=true] { background:var(--ink); color:var(--bg); }
   .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(164px, 1fr)); gap:12px; margin:16px 0 4px; }

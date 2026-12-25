@@ -97,7 +97,15 @@ def stroke_of(joints: np.ndarray, hand: str, contact: float) -> str | None:
     return "tennis_forehand" if (turn > 0) == (hand == "right") else "tennis_backhand"
 
 
-class TennisStroke(NotImplementedDomain):
+class Tennis:
+    """サーブとストロークに共通の、揃える局面と呼び名。"""
+    key_phase = "contact"
+    one, unit, target = "打球", "本", "ネット側"
+    side_key, side_label = "racket_side", "打つ手"
+    not_measured = "握り、ラケットの面、球の高さと速さ、トスの位置、打った球が入ったか、足の向き、回り始める順番やタイミング"
+
+
+class TennisStroke(Tennis, NotImplementedDomain):
     #: 右利きが打つときに回る向き（`swing_turn` の符号）
     turn: int
     #: 力の伝わる順序は測らない。1枚ずつ推定する手法のぶれが、体節の時間差より大きい
@@ -116,7 +124,6 @@ class TennisStroke(NotImplementedDomain):
     reach = {"side": ("contact_ahead_cm", "腰から前へ"), "front": ("contact_apart_cm", "腰から横へ")}
     plot_phases = ("takeback", "contact")
     views = {"side": "横", "front": "前（ネット側）", "behind": "後ろ"}
-    side_key = "racket_side"
     report_phases = ("takeback", "contact", "finish")
     metric_labels = {
         "contact_ahead_cm": ("打点の前後", "cm", 0, "腰からネット側へ、手首までの距離"),

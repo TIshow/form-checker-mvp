@@ -63,6 +63,11 @@ def short(label: str) -> str:
     return label.split("（")[0]
 
 
+def action(label: str) -> str:
+    """競技の名前のうち、動作のところ。「野球 投球（指標のみ）」→「投球」"""
+    return short(label).split()[-1]
+
+
 def chain_order_finding(m: dict, min_fps: float = DEFAULT_CHAIN_MIN_FPS) -> dict | None:
     """[TIER A] 力の伝達順序の逆転を検出する。全ドメイン共通。
 
@@ -116,8 +121,19 @@ class Domain(Protocol):
     #: 利き側を入れた指標のキー。左右に意味が無い競技だけ None。
     #: 既定値は置かない。書き忘れると、左右の取り違えに誰も気付けなくなる。
     side_key: str | None
+    #: 利き側の、人に見せる呼び名（打つ手、投げる腕）
+    side_label: str
     #: 前回との比較で姿勢を描く局面。ほぼ同じ絵になる局面は外す。
     report_phases: tuple[str, ...]
+    #: 並べて見るときに揃える局面（打点、リリース）。detect_phases のキー名。1つの瞬間に決まらない競技だけ None
+    key_phase: str | None
+    #: 1回の動作の呼び名と、数え方。「打球」を3「本」、「投球」を3「球」
+    one: str
+    unit: str
+    #: 動きが向かう側の呼び名（ネット側、捕手側）
+    target: str
+    #: 測っていないもの。生成AIに、推測で書かせないために渡す
+    not_measured: str
 
     def side(self, joints: np.ndarray) -> str:
         """利き側 "R"/"L" を決める。根拠は競技ごとに違う。"""
@@ -149,6 +165,9 @@ class NotImplementedDomain:
     headline: tuple[str, ...] = ()
     #: 重心グラフに注釈する2つの局面。空なら描かない。
     plot_phases: tuple[str, str] | tuple = ()
+    key_phase: str | None = None
+    one, unit, target, side_label = "動作", "本", "目標側", "前になる側"
+    not_measured = "道具の向き、球の動き、足の向き、回り始める順番やタイミング"
     #: 判定を入れる前に何を確かめる必要があるか。report がそのまま表示する。
     evidence_needed: tuple[str, ...] = ()
 

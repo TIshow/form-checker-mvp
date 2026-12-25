@@ -20,7 +20,7 @@ from .geometry import (
 )
 from .skeleton import (
     FOOT_IDS, HEAD, L_ANKLE, L_HIP, L_KNEE, L_SHOULDER, L_WRIST, NECK, PELVIS,
-    R_ANKLE, R_HIP, R_KNEE, R_SHOULDER, R_WRIST, SEGMENTS, SIDED,
+    R_ANKLE, R_HIP, R_KNEE, R_SHOULDER, R_WRIST, SEGMENTS, SIDED, SPINE1, SPINE2, SPINE3,
 )
 
 # --------------------------------------------------------------------------
@@ -32,6 +32,10 @@ from .skeleton import (
 # --------------------------------------------------------------------------
 CHAIN_MIN_SPEED_DEG_S = 30.0  # これ未満の角速度しか出ないセグメントは信用しない
 CHAIN_REL_SPEED = 0.15        # 最大ピークに対する相対比
+
+#: 身長（頭のてっぺんから足の裏まで）が、足首から頭までの骨の長さの合計の何倍か。復元した体の表面で、いちばん
+#: まっすぐ立ったコマの高さと比べた（5人の動画10本で 1.09〜1.15、真ん中が 1.14）
+STATURE_PER_BONES = 1.14
 
 
 def compute_com(joints: np.ndarray) -> np.ndarray:
@@ -146,16 +150,15 @@ class Kinematics:
         v = self.J[:, self.idx("hand")] - self.J[:, self.idx("wrist")]
         return angle_from_axis(v, self.up())
 
-    def body_height_proxy(self) -> float:
-        """立位の頭〜足の距離 [m]。高さを体格で正規化するために使う。
+    def stature(self) -> float:
+        """身長の見積もり [m]。長さを体格で割るときに使う。
 
-        頭の絶対高さではなく**足からの差**を採る。原点はカメラで、床ではない。
-        絶対高さのままだと符号が負になり、正規化した指標が NaN になる。
+        骨の長さから出すので、まっすぐ立ったコマが無くてもよい。頭の関節から足の関節までの高さで代用していたころは、
+        12% ほど小さく出ていた。関節は、頭のてっぺんや足の裏より内側にあるため。
         """
-        n = max(1, self.F // 3)
-        head_h = self.height(self.J[:, HEAD])[:n]
-        foot_h = self.height(self.J[:, FOOT_IDS])[:n].min(axis=1)
-        return float(np.median(head_h - foot_h))
+        long = lambda *chain: sum(np.linalg.norm(self.J[:, b] - self.J[:, a], axis=1) for a, b in zip(chain, chain[1:]))
+        legs = (long(L_HIP, L_KNEE, L_ANKLE) + long(R_HIP, R_KNEE, R_ANKLE)) / 2
+        return float(np.median(legs + long(PELVIS, SPINE1, SPINE2, SPINE3, NECK, HEAD))) * STATURE_PER_BONES
 
     # -- キネティックチェーン ----------------------------------------------
     def chain_segments(self) -> list[tuple[str, np.ndarray, np.ndarray]]:
