@@ -127,7 +127,7 @@ def test_every_sport_gives_the_report_what_it_needs(name):
     """向きの名前・利き側・描く局面を、書き忘れたまま競技を足せないようにする。"""
     import analysis
     d = domains.get(name)
-    m = analysis.analyze_json(MOTIONS[name](), 30.0, name)["metrics"]
+    m = analysis.analyze(MOTIONS[name](), 30.0, name)[0]
     assert d.views and all(d.views.values())
     assert [k for k in m if k.endswith("_side")] == ([d.side_key] if d.side_key else [])
     assert d.report_phases and set(d.report_phases) <= set(m["phases"])
@@ -226,7 +226,7 @@ def test_whole_body_drift_does_not_move_the_compared_numbers(name):
     n = len(J)
     drift = np.stack([np.interp(np.arange(n), np.linspace(0, n - 1, 6), rng.normal(0, 0.05, 6))
                       for _ in range(3)], -1)
-    a, b = (analysis.analyze_json(x, 30.0, name)["metrics"] for x in (J, J + drift[:, None]))
+    a, b = (analysis.analyze(x, 30.0, name)[0] for x in (J, J + drift[:, None]))
     for k in P.progress_metrics(name, None, "SAM 3D Body"):
         assert np.isfinite(a[k]) and b[k] == pytest.approx(a[k], abs=1e-6), k
 

@@ -66,8 +66,8 @@ def mhr70_to_smpl24(joints: np.ndarray) -> np.ndarray:
     鼻を使うと身長が 10cm ほど低く出て、体格で正規化した指標がずれる）。
 
     脊椎と鎖骨は `core/kinematics.py` の計測では**使っていない**
-    （体節質量比は骨盤→首を1本の体幹として扱う）。ビューアとアバターの
-    見た目のためだけに埋めている。
+    （体節質量比は骨盤→首を1本の体幹として扱う）。画面に骨格を描くためだけに
+    埋めている。
     """
     joints = np.asarray(joints, dtype=float)
     if joints.ndim != 3 or joints.shape[-1] != 3:

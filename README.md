@@ -13,7 +13,7 @@
 | 意味づけ | `domains/` の局面・指標・根拠表 |
 | 説明 | LLM（`analysis/lesson_coach.py`）。測った数字と論文から、直すところと練習メニューを書く。測定と判定はさせない |
 
-テニスから始まり、野球・オペラ・ゴルフに広げた。野球とオペラは残したまま凍結している。
+画面から最後まで出せるのは、いまはテニスのフォアとバック。サーブ・ゴルフ・野球・オペラは、コマンドで数字のレポートまで。
 
 ---
 
@@ -91,8 +91,7 @@
 | 膝・肘・体幹の角度 | 使える（`body_pose` 由来で影響を受けにくい） |
 | 沈み込み・打点のフレーム | 使える（座標に依存しない） |
 
-数値は計算できてしまうので、**もっともらしく間違った値**が出る。比較ビューアは
-該当する指標を「— 使えません」と表示し、値を出さない。
+数値は計算できてしまうので、**もっともらしく間違った値**が出る。
 
 投げる前に確認する:
 
@@ -122,10 +121,9 @@ core/          競技に依存しない計測（純numpy / GPU不要）
   kinematics.py  重心・床・関節角・捻転・手の向き・連鎖
   combine.py     GVHMR と SAM 3D Body を1つの24関節にする
   convert.py     他の骨格 → SMPL24（SAM 3D Body の MHR）
-  filter.py      動きをならす。カメラの傾きを直す
+  filter.py      動きをならす
   surface.py     体の表面（ポリゴン）を、床の上に置く（表示用）
   feet.py        映像で止まっている足を、3Dでも止める（表示用）
-  anchor.py      足の高さだけを頼りに、接地した足を止める（表示用）
   audio.py       声の大きさ・響き（オペラ）
   plot.py        重心の高さのグラフ
 domains/       競技ごとの局面・指標・判定
@@ -141,7 +139,6 @@ analysis/      数字を意味にする。1本の解析（python -m analysis）�
   progress.py     前回との比較
   stats.py        2つの群の差が、偶然で説明できるかの検定
   lesson_coach.py レッスンのAIレポート（まとめ・直すところ・練習メニュー）
-  coach.py        1本の解析に付ける改善点（ゴルフ・オペラ）
 pipeline/      動画から、記録・レポート・ページのデータまでの流れ
   strokes.py        ラリーの動画から、1人の打球を見つけて切り出す（Mac 専用）
   serves.py         長い動画から、サーブを見つけて切り出す
@@ -149,7 +146,7 @@ pipeline/      動画から、記録・レポート・ページのデータま�
   reconstruction.py 2つの復元をクラウドで動かし、組み合わせて保存する
   records.py        レッスンの記録（lessons/）
   report.py         生徒に渡すレポートのデータ
-  side_by_side.py   お手本と横に並べるページのデータ
+  side_by_side.py   横に並べて見比べるページのデータ
   camera.py         カメラが動いていないかを調べる
   video.py          動画の情報を読む・切る・縮める
   uploads.py        アップロードの画面の裏側。上の流れを、画面から順に動かす
@@ -158,23 +155,17 @@ tools/         コマンド。引数を読んで pipeline/ などを呼ぶ。互
   find_strokes.py   ラリーの動画から1人の打球を見つけ、1本ずつ切り出す
   find_serves.py    長い動画からサーブを見つけ、1本ずつ切り出す
   lesson.py         レッスンの記録（復元もここから）と、前回との比較レポート（report.html）
-  compare_lesson.py レッスンの打球とお手本を横に並べる（compare.html）
+  compare_lesson.py レッスンの打球を、お手本や本人のほかの打球と横に並べる（compare.html）
   coach.py          測った数字と根拠表から、LLM に文章を書かせる（AIレポート）
   unslow.py         同じ絵を並べて遅くしたスロー動画を、撮ったときの速さに戻す
-  make_clip.py      1本を見るページのデータ（clip.html）
-  make_compare.py   サーブ2本を並べるデータ（compare.html。GVHMR だけの復元を使う）
-  make_session.py   たくさん打った日のまとめ（session.html。ばらつき・結果との関係）
   camera_motion.py  カメラが動いていないか（動くと世界座標が壊れる）
   videoinfo.py      動画の実fps（コンテナ上の再生レート）を読む
   estimate_fps.py   空中の重心の落ち方から実fpsを推定（スロー動画用）
-  golf_step_report.py ゴルフの復元結果を、変更の前後で同じ物差しで並べる
 web/           ブラウザで見る（配信は web/devserver.py）。詳細は web/README.md
   index.html     一覧 — いま開けるページ
   upload.html    動画を解析する — 動画を入れ、本人の打球を選ぶと、比べるページとレポートができる
-  compare.html   お手本と横に並べる — 映像・3D・数字・AIレポート。描き込みもできる
+  compare.html   横に並べて見比べる — 映像・3D・数字・AIレポート。描き込みもできる
   report.html    生徒に渡すレポート — AIのまとめと練習メニュー、前回との比較。印刷できる
-  clip.html      1本を見る — 元動画と3D骨格を同期表示。競技を問わない
-  session.html   たくさん打った日のまとめ
 tests/         合成した動きによる検証（pytest）
 docs/          設計の理由（REDESIGN.md）と、作業ごとの記録（issues/）
 ```
@@ -188,7 +179,6 @@ clips/         切り出した1本ごとの動画
 lessons/       レッスンの記録（生徒の記号 / 日付 / 打ち方と撮る向き）。3D復元の結果もここ
 output/        レッスン以外の復元の結果（1本につき1フォルダ）
 web/data/      ページが読むデータ
-web/avatar/    アバターのモデル
 ```
 
 動画からページまでの流れは `pipeline/` にあり、アップロードの画面も `tools/` のコマンドも、同じ関数を呼ぶだけ。
@@ -227,7 +217,7 @@ python web/devserver.py   # → http://127.0.0.1:8123/ を開いて「動画を�
 打球を選び直すのは、あとからでもできる（3Dが済んでいれば数秒）。
 
 - **撮り方**: スマホを固定して、1倍で、60fps。足まで入れる。打点を打球音で決めるので、音も要る（`python tools/find_strokes.py --help`）
-- **フォアとバックだけ。** サーブやほかの競技は、いまはコマンドで記録する（`python tools/lesson.py --help`）
+- **フォアとバックだけ。** サーブやほかの競技は、いまはコマンドで記録する（下の「サーブとほかの競技」）
 - **お手本**は、下のコマンドで一度並べたものが、画面でも選べるようになる
 - 選んだ打球は、3Dにするためにクラウド（Modal）へ送られる。撮る前に、本人の了解を取ること
 
@@ -264,19 +254,28 @@ python tools/coach.py --compare forehand --about "初級者"
 python tools/lesson.py report --student s01
 ```
 
-## 1本だけ解析する（競技を問わない）
+## サーブとほかの競技
+
+画面はまだ無い。1本ずつ切った動画をコマンドで記録すると、数字と姿勢の絵のレポート（`report.html`）までは、
+同じ形で出る。映像と3Dを並べるページは、フォアとバックだけ。
 
 ```bash
-# 動画の実fpsを確認（時間の指標はすべてこの値に依存する）
-python tools/videoinfo.py videos/baseball/x.mp4
+# サーブ。長い動画から1本ずつ切り出して、記録する
+python tools/find_serves.py lesson.MOV --expect 10 --extract clips --sheet clips/sheet.png
+python tools/lesson.py add --student s01 --view side --fps 60 --videos clips/serve_*.mp4
 
-# 3D復元（クラウドの GPU）→ 解析。競技の一覧は python -m analysis --list
+# ゴルフ（競技と撮る向きの一覧は python tools/lesson.py add --help）
+python tools/lesson.py add --student s02 --domain golf_swing --view face_on --fps 60 \
+    --videos a.mp4 b.mp4 c.mp4 d.mp4 e.mp4
+python tools/lesson.py report --student s02
+```
+
+1本だけ復元して、数字を見るとき:
+
+```bash
+python tools/videoinfo.py videos/baseball/x.mp4     # 実fps。時間の指標はすべてこの値に依存する
 modal run backend/reconstruct_sam3d.py --video videos/baseball/x.mp4 --out output/x_s3
 python -m analysis --joints output/x_s3/s3_joints.npy --fps 24 --domain baseball_pitch
-
-# 人に見せる（元動画＋3D骨格＋計測値）
-python tools/make_clip.py --name x --joints output/x_s3/s3_joints.npy --fps 24 \
-    --domain baseball_pitch --video videos/baseball/x.mp4 --label "投球フォーム解析"
 ```
 
 ## 実行環境について

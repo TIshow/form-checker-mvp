@@ -1,7 +1,6 @@
 """レッスン1回ぶんの数字から、生徒に渡す文章（AIレポート）を生成AIに書かせる。
 
 良いところ・いちばん直したいところ・練習メニュー・次に撮るときを、専門用語を知らない生徒に読める言葉で出す。
-1本の解析に助言を付ける `coach.py`（ゴルフ・オペラ）とは、読む人も形も違うので分けてある。
 
 ## 生成AIに任せないこと
 
@@ -29,11 +28,12 @@ from dataclasses import dataclass, field
 from datetime import date
 
 import domains
-from analysis import coach
 from analysis.progress import CHANGED, NO_DATA, TOO_FEW, WITHIN
 from domains.base import TIER_A, TIER_B, short
 
 MODEL = "claude-opus-5-6"
+#: 考える量も含めた上限。少ないと、考えている途中で切れて答えが返らない
+MAX_TOKENS = 16000
 NONE = "none"
 
 SYSTEM = """あなたは、スポーツのコーチの助手です。レッスンで撮った打球の数字を読み、コーチが生徒に渡す文章を日本語で書きます。
@@ -128,6 +128,18 @@ def _change(m: Material) -> list[str]:
     return out
 
 
+def _evidence(evidence: list[dict]) -> list[str]:
+    out = []
+    for e in evidence:
+        out.append(
+            f"- id={e['id']} tier={e['tier']} verified={e['verified']}\n"
+            f"  主張: {e['claim']}\n"
+            f"  関係する指標: {', '.join(e['metrics']) or '（直接の指標なし）'}\n"
+            f"  出典: {e['source']}" + (f"（{e['location']}）" if e.get("location") else "") +
+            (f"\n  注意: {e['note']}" if e.get("note") else ""))
+    return out
+
+
 def prompt(m: Material) -> str:
     s, d = m.session, m.domain
     phases = "、".join(f"{k}={d.phase_labels[k]}" for k in d.report_phases)
@@ -137,7 +149,7 @@ def prompt(m: Material) -> str:
                 *([f"コーチから: {m.about}"] if m.about else [])]),
         ("1本ずつの数字", _table(m)),
         ("前回からの変化", _change(m)),
-        ("根拠表", coach._evidence_lines(m.evidence) or ["まだ無い。evidence はすべて none にする"]),
+        ("根拠表", _evidence(m.evidence) or ["まだ無い。evidence はすべて none にする"]),
         ("測り方の限界", [
             f"- スマホ1台の動画から、3Dの姿勢を推定した値（{s['method']}、{s['fps']}fps）。撮った向きに横へ動くものは確かで、奥行きは弱い",
             "- 測っていないもの: 握り、ラケットの面、球の高さと速さ、打った球が入ったか、足の向き、回り始める順番やタイミング",
@@ -247,12 +259,30 @@ def finish(m: Material, answer: dict, by: str, via: str) -> dict:
             "numbers": {"mine": stamp(m.rows, "mine"), **({"ref": stamp(m.rows, "ref")} if m.ref_label else {})}}
 
 
+def ask(system: str, prompt: str, model: str, client=None, schema: dict | None = None) -> tuple[str, str]:
+    """生成AIに1回聞いて、(本文, 答えたモデル) を返す。schema を渡すと、その形の JSON だけが返る。
+
+    安全装置が誤って断ったときは、同じ呼び出しの中で別のモデルが引き継ぐ（fallbacks）。だから、頼んだモデルと
+    答えたモデルが違うことがある。client は `anthropic.Anthropic()` 互換で、テストでは偽物を渡す。
+    """
+    if client is None:
+        import anthropic  # 任意依存。pyproject の [coach]
+        client = anthropic.Anthropic()
+    output = {"effort": "high", **({"format": {"type": "json_schema", "schema": schema}} if schema else {})}
+    msg = client.beta.messages.create(model=model, max_tokens=MAX_TOKENS, system=system, output_config=output,
+                                      messages=[{"role": "user", "content": prompt}],
+                                      betas=["server-side-fallback-2026-07-01"], fallbacks="default")
+    if msg.stop_reason != "end_turn":
+        raise ValueError(f"生成AIの答えが最後まで返りませんでした（{msg.stop_reason}）。もう一度実行してください")
+    return next(b.text for b in reversed(msg.content) if b.type == "text"), msg.model
+
+
 def run(m: Material, client=None, model: str = MODEL) -> dict:
     """生成AIに書かせる。確かめに通らなければ、理由を添えて1回だけ書き直させる。"""
-    ask = prompt(m)
-    text, by = coach.ask(SYSTEM, ask, model, client, schema(m))
+    first = prompt(m)
+    text, by = ask(SYSTEM, first, model, client, schema(m))
     bad = problems(m, json.loads(text))
     if bad:
-        again = "\n".join([ask, "", "## 前に書いた答えの直すところ", *(f"- {b}" for b in bad)])
-        text, by = coach.ask(SYSTEM, again, model, client, schema(m))
+        again = "\n".join([first, "", "## 前に書いた答えの直すところ", *(f"- {b}" for b in bad)])
+        text, by = ask(SYSTEM, again, model, client, schema(m))
     return finish(m, json.loads(text), by, "api")

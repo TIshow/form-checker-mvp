@@ -39,11 +39,6 @@ MAX_SECONDS = 20
 SMOOTH_TO_FPS = {"SAM 3D Body": 60.0}
 
 
-def find_result(folder: Path, name: str) -> Path | None:
-    """1つの手法で復元したフォルダから、name（`joints.npy` や `pose.npz`）を探す。頭に付く手法の印は問わない。"""
-    return next((p for kind in ("gv", "s3") if (p := folder / f"{kind}_{name}").exists()), None)
-
-
 def method_name(choice: str) -> str:
     """--method の値から、レポートに出す手法の名前。"""
     return progress.METHODS[progress.kind_of_file(CHOICES[choice][1])]

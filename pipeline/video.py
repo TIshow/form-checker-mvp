@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import mmap
 import re
-import shutil
 import struct
 import subprocess
 from datetime import datetime
@@ -120,17 +119,3 @@ def ffmpeg(*args: str) -> bytes:
     import imageio_ffmpeg
     return subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-v", "error", *args],
                           check=True, capture_output=True).stdout
-
-
-def copy_video(src: Path, dest: Path, max_width: int) -> None:
-    """ページに置く動画を作る。幅が大きすぎるときは縮める。音は残す（オペラは音が本体）。
-
-    4K のまま置くと、表示は 500px 足らずの箱なのにブラウザが 4K を
-    デコードし続ける（実際に描画されず真っ黒になった）。
-    """
-    try:
-        ffmpeg("-i", str(src), "-vf", f"scale='min({max_width},iw)':-2", "-c:v", "libx264", "-preset", "fast", "-crf", "20",
-               "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-c:a", "aac", "-b:a", "128k", str(dest))
-    except Exception as e:
-        print(f"⚠️ 縮小できなかったのでそのままコピーします: {e}")
-        shutil.copy2(src, dest)

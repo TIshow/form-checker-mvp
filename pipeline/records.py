@@ -80,7 +80,7 @@ def add(student: str, day: str, view: str, fps: float, joints: list[Path], domai
         redo: bool = False, lens: float | None = None, came: list[dict] | None = None) -> dict:
     """関節列を1回ぶんの記録として保存する。同じ日に足すと、続きとして加わる。
 
-    known は1本ごとの、音などで分かっている局面（`analysis.analyze_json`）。came は1本ごとの出どころで、
+    known は1本ごとの、音などで分かっている局面（`analysis.analyze`）。came は1本ごとの出どころで、
     clip が切り出した1本の動画、video が元の動画の印（`add_clips`）。
     redo なら、その日の同じ競技・同じ向きの記録を捨てて作り直す（復元の結果は残る）。
     """
@@ -107,7 +107,7 @@ def add(student: str, day: str, view: str, fps: float, joints: list[Path], domai
     number = 1 + max((int(Path(s["file"]).stem.split("_")[1]) for s in ses["swings"]), default=0)
     for i, (src, J) in enumerate(zip(joints, new)):
         extra = {"known": known[i]} if known else {}
-        m = analysis.analyze_json(steady(J, fps, head["method"]), fps, domain, **extra)["metrics"]
+        m = analysis.analyze(steady(J, fps, head["method"]), fps, domain, **extra)[0]
         name = f"swing_{number + i:02d}.npy"
         np.save(d / name, J)
         ses["swings"].append({"file": name, "source": str(src), **(came[i] if came else {}), **extra, "metrics": m})

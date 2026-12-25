@@ -5,6 +5,8 @@ Created: 2026-07-26
 GitHub: [#5](https://github.com/TIshow/form-checker-mvp/issues/5)
 関連: 3Dビューアは [003](003-web-app.md) / 復元は [002](002-modal-gvhmr-backend.md)
 
+> **2026-12-25**: アバターの表示は外した（[024](024-one-format.md)。git の履歴には残る）。いまの画面は、復元した体の表面をそのまま出す。
+
 ---
 
 ## 目的

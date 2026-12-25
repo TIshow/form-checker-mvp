@@ -50,9 +50,9 @@ Created: 2026-12-25
 
 ## 残したもの
 
-- **野球・オペラ・ゴルフのコード**。凍結しているだけで、使える（[021](021-mvp-direction.md)）
+- **野球・オペラ・ゴルフのコード**。凍結しているだけで、使える（[021](021-mvp-direction.md)。前の形のページは [024](024-one-format.md) で外した）
 - `backend/reconstruct_sam3d.py` の、GEM-X という名前の付いた部分。SAM 3D Body を動かすのに要る
-- `tools/golf_step_report.py`。GVHMR を最新版にするとき、前後を比べるのに使う
+- `tools/golf_step_report.py`。GVHMR を最新版にするとき、前後を比べるのに使う（→ [024](024-one-format.md) で外した）
 - クラウドの環境（イメージ）の定義。1文字でも変えると作り直しになり、GVHMR の版も変わる
 
 ## 直した不具合

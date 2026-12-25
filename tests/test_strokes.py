@@ -19,7 +19,7 @@ KINDS, HANDS = ("forehand", "backhand"), ("right", "left")
 
 
 def _measure(J, T, kind, fps=60.0, **kw):
-    return analysis.analyze_json(J, fps, f"tennis_{kind}", known={"contact": T["contact"]}, **kw)["metrics"]
+    return analysis.analyze(J, fps, f"tennis_{kind}", known={"contact": T["contact"]}, **kw)[0]
 
 
 # -- 測る --------------------------------------------------------------------
@@ -294,11 +294,11 @@ def test_a_long_rally_is_sampled_evenly():
         records.pick(many, {99}, 5)
 
 
-# -- 3Dで回して見る画面（tools/make_clip.py） -----------------------------------
+# -- 3D復元を確かめる -----------------------------------------------------------
 @pytest.fixture
 def stood_still(tmp_path):
-    """その場で打つ1本。(関節列のパス, 鏡像の関節列のパス, 正解)。人物の箱は手足の先まで囲む。"""
-    J, T = synth_stroke("backhand", camera="behind")
+    """その場で打つ1本。(関節列のパス, 鏡像の関節列のパス)。人物の箱は手足の先まで囲む。"""
+    J, _ = synth_stroke("backhand", camera="behind")
     J = J + [0, 0, 6 - J[..., 2].mean()]
     u = J[..., 0] / J[..., 2] * 1200 + 960
     boxes = np.stack([u.min(1), u.min(1), u.max(1), u.max(1)], 1)
@@ -309,39 +309,21 @@ def stood_still(tmp_path):
         np.save(d / "s3_joints.npy", J * [sign, 1, 1])
         np.save(d / "s3_boxes.npy", boxes)
         paths.append(d / "s3_joints.npy")
-    return (*paths, T)
+    return paths
 
 
-def test_the_3d_page_marks_the_contact_heard_in_the_sound(stood_still, tmp_path):
-    from tools import make_clip
-    ok, _, T = stood_still
-    res = make_clip.build(str(ok), 60.0, "tennis_backhand", "x", None, tmp_path / "clip.json", contact=T["contact"], view="behind")
-    assert res["metrics"]["phases"]["contact"] == round(T["contact"] * 60)
-    shown = {h["key"] for h in res["headline"]}         # 後ろから見えない腕の数字は、この画面でも出さない
-    assert "knee_min_deg" in shown and not shown & P.unreliable("tennis_backhand", "behind", "SAM 3D Body")
-
-
-def test_a_mirrored_body_is_caught_even_when_the_player_stands_still(stood_still, tmp_path):
+def test_a_mirrored_body_is_caught_even_when_the_player_stands_still(stood_still):
     """腕の振りで箱が動いても「左右が逆」と誤って止めず、本当に逆のときは止めること。"""
-    from tools import make_clip
-    ok, mirrored, _ = stood_still
-    build = lambda p: make_clip.build(str(p), 60.0, "tennis_backhand", "x", None, tmp_path / "clip.json")
-    build(ok)
+    ok, mirrored = stood_still
+    check = lambda p: reconstruction.check_left_right(p, np.load(p))
+    check(ok)
     with pytest.raises(SystemExit, match="逆向き"):
-        build(mirrored)
-
-
-def test_the_3d_page_reads_the_combined_joints_as_seen_from_the_camera(stood_still, tmp_path):
-    from tools import make_clip
-    ok, mirrored, T = stood_still
-    for p in (ok, mirrored):
+        check(mirrored)
+    for p in (ok, mirrored):                                            # 組み合わせた関節でも、枠は SAM 3D Body のものを使う
         np.save(p.with_name("gs_joints.npy"), np.load(p))
-    build = lambda p, **kw: make_clip.build(str(p.with_name("gs_joints.npy")), 60.0, "tennis_backhand", "x", None,
-                                            tmp_path / "clip.json", contact=T["contact"], view="side", **kw)
-    res = build(ok, tripod=True)
-    assert res["coords"] == "camera" and res["processing"]["display_anchor"]["method"] == "pin_feet_by_video"
-    with pytest.raises(SystemExit, match="逆向き"):                      # 枠は SAM 3D Body のものを使う
-        build(mirrored)
+    check(ok.with_name("gs_joints.npy"))
+    with pytest.raises(SystemExit, match="逆向き"):
+        check(mirrored.with_name("gs_joints.npy"))
 
 
 def test_a_foot_still_in_the_video_is_still_in_3d():

@@ -5,12 +5,11 @@
 
 | ファイル | 役割 |
 |---|---|
-| `__init__.py` | 1本の関節データ → 指標・改善点・画面に渡す JSON |
+| `__init__.py` | 1本の関節データ → 指標と改善点 |
 | `__main__.py` | 上をコマンドで動かす（`python -m analysis`） |
 | `progress.py` | 前回との比較（下の節） |
 | `stats.py` | 2つの群の差が、偶然で説明できるかの検定 |
 | `lesson_coach.py` | レッスン1回ぶんの数字から、AIレポート（まとめ・直すところ・練習メニュー）を作る |
-| `coach.py` | 1本の解析に付ける改善点（ゴルフ・オペラ）。根拠表と、作法の検査はここにある |
 
 ```python
 import analysis
@@ -18,8 +17,6 @@ import analysis
 metrics, feedback = analysis.analyze(joints, fps=60)                # テニス
 metrics, feedback = analysis.analyze(joints, 60, "golf_swing")      # ゴルフ
 print(analysis.format_report(metrics, feedback))
-
-res = analysis.analyze_json(joints, 60)   # Web/ビューア用（numpy を残さない）
 ```
 
 ドメインを省略するとテニスのサーブになる（`domains.DEFAULT`）。

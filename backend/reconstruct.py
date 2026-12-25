@@ -21,8 +21,7 @@ analysis 側（純numpy）の責務。
 ## 1本だけ復元する
 
   modal run backend/reconstruct.py --video videos/tennis/temp_my_serve.mp4 --out output/serve
-  # → gv_joints.npy / gv_pose.npz / レンダ動画 render_*.mp4 が --out に返る
-  #   gv_pose.npz = 関節の回転（アバターへのリターゲット用。issue #5）
+  # → gv_joints.npy / gv_cam_joints.npy / レンダ動画 render_*.mp4 が --out に返る
   # → python -m analysis --joints output/serve/gv_joints.npy --fps 60 --save output/serve
 
 ## 投げる前に: 動作の部分だけ切り出す（--start / --end）
@@ -300,7 +299,6 @@ def reconstruct(video_bytes: bytes, name: str,
     import time
 
     import numpy as np
-    import torch
 
     def packed(save, *args, **kw) -> bytes:
         buf = io.BytesIO()
@@ -314,18 +312,12 @@ def reconstruct(video_bytes: bytes, name: str,
     res, renders = _demo(src) if boxes is None else (_with_boxes(src, boxes, lens_mm), {})
     joints, camera = (_smpl24(res[f"smpl_params_{k}"]) for k in ("global", "incam"))
 
-    # 関節の「回転」も返す（アバターへのリターゲット用。issue #5）。
-    # 位置は体格差で破綻するが、回転なら体型の違うキャラにも移せる。
-    #   global_orient (F,3) 体全体の向き / body_pose (F,63)=21関節×3 / transl (F,3)
-    pose = {k: (v.detach().cpu().numpy() if torch.is_tensor(v) else np.asarray(v))
-            for k, v in res["smpl_params_global"].items()}
-
     elapsed = time.time() - t_start
     # T4 は $0.000164/秒（modal.com/pricing）。コンテナ起動分は別途上乗せ。
-    print(f"joints {joints.shape}  pose {{{', '.join(f'{k}:{tuple(v.shape)}' for k, v in pose.items())}}}")
+    print(f"joints {joints.shape}")
     print(f"[TIMING] {elapsed:.1f}s ≒ ${elapsed * 0.000164:.4f} (T4, 起動分は別)")
     return {"gv_joints.npy": packed(np.save, joints), "gv_cam_joints.npy": packed(np.save, camera),
-            "gv_pose.npz": packed(np.savez, **pose), "_fps": str(video_fps or ""), **renders}
+            "_fps": str(video_fps or ""), **renders}
 
 
 @app.local_entrypoint()

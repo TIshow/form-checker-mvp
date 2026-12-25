@@ -1,11 +1,10 @@
 /**
  * フォームを横に並べて見比べる。
  *
- *     compare.html?set=forehand   レッスンの打球（tools/compare_lesson.py、アップロードの画面）。右には、お手本か、本人のほかの打球
- *     compare.html                サーブ2本の比較（tools/make_compare.py）
+ *     compare.html?set=forehand   web/data/compare/forehand/ を見せる（アップロードの画面か、tools/compare_lesson.py が作る）
  *
- * データの形は2つあるが、読んだ直後に同じ形（`load*` の戻り値）へ揃える。画面の作りは1つ。
- * 左の枠（slots[0]）は本人の打球。右の枠は、並べる相手がいないときは無い。本人の打球は番号 i を持つ。
+ * 左の枠（slots[0]）は本人の打球。右の枠は、お手本か、本人のほかの打球で、並べる相手がいないときは無い。
+ * 本人の打球は番号 i を持つ。
  *
  * 時間は、局面（引いたところ・打点・振り終わり）どうしが同時に来るように合わせる。局面の間は比例、
  * 外側は同じ秒数だけ進める。長さを合わせているので、振る速さはこの画面では比べられない。
@@ -31,7 +30,7 @@ async function get(url, as = "json") {
 }
 
 // ---- データを読む --------------------------------------------------------------
-async function loadLesson(name) {
+async function load(name) {
   const base = `data/compare/${name}/`;
   const set = await get(base + "set.json");
   const [faces, arm] = await Promise.all([get(base + "faces.bin", "arrayBuffer"), get(base + "arm.bin", "arrayBuffer")]);
@@ -39,8 +38,7 @@ async function loadLesson(name) {
     ...c, ...more, video: `${base}${c.id}.mp4`, thumb: `${base}${c.id}.jpg`,
     async load() {
       const [d, points] = await Promise.all([get(`${base}${c.id}.json`), get(`${base}${c.id}.bin`, "arrayBuffer")]);
-      Object.assign(this, { fps: d.fps, phases: d.phases, frames: d.joints.length, onVideo: d.on_video, points: new Int16Array(points),
-        body: { placed: true, joints: d.joints, highlight: [] } });
+      Object.assign(this, { fps: d.fps, phases: d.phases, frames: d.joints.length, joints: d.joints, onVideo: d.on_video, points: new Int16Array(points) });
     },
   });
   const [way, words] = set.gap || [], { ref } = set, wide = Math.max(...set.mine.clips.map((c) => c.video_w));
@@ -52,43 +50,11 @@ async function loadLesson(name) {
     slots: [own, ...(beside.length > 1 ? [beside] : [])].map((clips) => ({ clips })),
     surface: { faces: new Uint16Array(faces), arm: new Uint8Array(arm) },
     gap: way && { words, values: set.rows.find((r) => r.key === way) },
-    coach: await get(base + "coach.json").catch(() => null), warnings: [],
-    links: [[`report.html?student=${set.student}`, "生徒に渡すレポート"]],
+    coach: await get(base + "coach.json").catch(() => null),
     about: [`スマホ1台の動画から3Dの体を推定しています（${set.method}）。横に写る動きは映像とよく合いますが、奥行きは弱いので、ほかの向きは目安として見てください。`,
       "映像で止まっている足は、3Dでも止めています。数字は、この処理をする前の値で測っています。",
       ...(beside.length > 1 ? [`3つの場面（${set.phases.map((p) => p.label).join("・")}）が同時に来るように、時間の長さを合わせています。だから、振る速さはこの画面では比べられません。`] : []),
       ...(ref ? [`${ref.label}の映像は、自分で見るためのものです。ほかの人の映像なら、宣伝や有料のサービスには使えません。`] : [])],
-  };
-}
-
-async function loadServe() {
-  const both = await Promise.all(["data/mine.json", "data/reference.json"].map((u) => get(u)));
-  const slots = both.map((d, i) => ({ clips: [{
-    ...(i ? {} : { i: 0 }), label: d.label, name: d.label, fps: d.fps, phases: { loading: d.metrics.phases.loading, contact: d.metrics.phases.contact },
-    frames: d.joints.length, body: { ...d, highlight: [] }, pose: d.pose, load: async () => {},
-  }] }));
-  // 世界座標での移動から出る数字は、カメラが動くと、カメラの動きが足し込まれて信用できない（issue 008）。
-  // 関節の角度は影響を受けにくいので、そのまま出す
-  const moved = both.map((d) => d.quality?.camera && !d.quality.camera.is_static);
-  const row = (key, label, unit, digits, note, f, world) => {
-    const lost = both.filter((d, i) => world && moved[i]).map((d) => d.label);
-    return { key, label, unit, digits, note: [note, lost.length && `${lost.join("と")}は、カメラが動いているので測れません`].filter(Boolean).join("。"),
-      mine: [world && moved[0] ? null : f(both[0].metrics)], ref: world && moved[1] ? null : f(both[1].metrics) };
-  };
-  return {
-    heading: `サーブ　${both[0].label} × ${both[1].label}`, sub: "打つ前の沈み込みと、打点を合わせて見比べます", slots,
-    hand: both[0].metrics.racket_side, phases: [{ key: "loading", label: "沈み込み" }, { key: "contact", label: "打点" }],
-    scene: { below: 0.3, above: 2.6, body_w: 3 },
-    viewpoints: [["ななめ", [1, 0.12, 1]], ["前", [0, 0, -1]], ["横", [1, 0, 0]], ["後ろ", [0, 0, 1]], ["上", [0, 1, 0]]],
-    rows: [row("drive", "沈み込みから打点まで", "秒", 2, "", (m) => (m.phases.contact - m.phases.loading) / m.fps),
-      row("knee", "沈み込みの膝", "°", 0, "小さいほど深い", (m) => m.min_knee_deg_overall),
-      row("elbow", "打点の肘", "°", 0, "大きいほど伸びている", (m) => m.elbow_at_contact_deg),
-      row("timing", "打点のタイミング", "秒", 2, "重心がいちばん高いときより、後なら＋", (m) => m.contact_vs_compeak_s, true),
-      row("lean", "打点での体の傾き", "°", 0, "まっすぐ立つと0", (m) => m.trunk_lean_at_contact_deg)],
-    warnings: both.flatMap((d) => (d.quality?.issues || []).map((t) => `「${d.label}」の素材：${t}`)),
-    links: [],
-    about: ["骨格は復元した実寸なので、体格の差もそのまま出ます。体格の差を消して動きだけを比べたいときは、アバターに切り替えてください。",
-      "沈み込みと打点が同時に来るように、時間の長さを合わせています。"],
   };
 }
 
@@ -120,7 +86,7 @@ function videoPane(slot) {
   const reveal = () => { for (const m of made.values()) m.video.classList.toggle("off", m !== now); };
   return Object.assign(pane, {
     kind: "video",
-    get busy() { return !!now && (now.busy || !now.ready); },
+    busy: () => !!now && (now.busy || !now.ready),
     prepare(clip) {
       if (made.has(clip)) return made.get(clip);
       const video = Object.assign(document.createElement("video"), { muted: true, playsInline: true, preload: "auto", src: clip.video, className: "off" });
@@ -142,46 +108,31 @@ function videoPane(slot) {
 function bodyPane(slot, set) {
   const pane = frameOf(slot, "3D");
   pane.el.style.setProperty("--w", set.scene.body_w);
-  const p = createPane(pane.view, slot.clip.body, new THREE.Color(slot.color).getHex());
-  p.scene.background = new THREE.Color(0x0a0e0c);
-  p.camera.fov = FOV;
-  p.camera.updateProjectionMatrix();
-  const surface = set.surface && createSurface(set.surface.faces, set.surface.arm, slot.color);
-  if (surface) {
-    // 床と影。足が着いているか浮いているかは、影との間で分かる
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(7, 7), new THREE.MeshStandardMaterial({ color: 0x3a4a43, roughness: 1 }));
-    floor.rotation.x = -Math.PI / 2; floor.position.y = -0.004; floor.receiveShadow = true;
-    const sun = new THREE.DirectionalLight(0xffffff, 2.2), box = sun.shadow.camera;
-    sun.position.set(-1.6, 5, 2.6); sun.castShadow = surface.mesh.castShadow = true;
-    [box.left, box.right, box.top, box.bottom, box.near, box.far] = [-2, 2, 2, -2, 1, 10];
-    sun.shadow.mapSize.set(2048, 2048); sun.shadow.radius = 3; sun.shadow.bias = -0.0008;
-    p.renderer.shadowMap.enabled = true; p.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    p.scene.add(surface.mesh, floor, sun, sun.target);
-  }
-  let avatar = null, shown = slot.clip;
+  const p = createPane(pane.view, slot.color, FOV);
+  const surface = createSurface(set.surface.faces, set.surface.arm, slot.color);
+  // 床と影。足が着いているか浮いているかは、影との間で分かる
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(7, 7), new THREE.MeshStandardMaterial({ color: 0x3a4a43, roughness: 1 }));
+  floor.rotation.x = -Math.PI / 2; floor.position.y = -0.004; floor.receiveShadow = true;
+  const sun = new THREE.DirectionalLight(0xffffff, 2.2), box = sun.shadow.camera;
+  sun.position.set(-1.6, 5, 2.6); sun.castShadow = surface.mesh.castShadow = true;
+  [box.left, box.right, box.top, box.bottom, box.near, box.far] = [-2, 2, 2, -2, 1, 10];
+  sun.shadow.mapSize.set(2048, 2048); sun.shadow.radius = 3; sun.shadow.bias = -0.0008;
+  p.renderer.shadowMap.enabled = true; p.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  p.scene.add(surface.mesh, floor, sun, sun.target);
   const v = new THREE.Vector3(), free = set.scene.body_w / 2 - 0.7;      // 腰が真ん中からこの距離 [m] までは、枠の中を動く
   return Object.assign(pane, {
-    kind: "body", ...{ camera: p.camera, controls: p.controls, setOrbit: p.setOrbit },
-    show(clip, f, look) {
-      if (clip !== shown) { p.setClip(clip.body); shown = clip; }
-      const J = p.setFrame(f), [x, , z] = J[PELVIS], far = Math.hypot(x, z), over = far > free ? 1 - free / far : 0;
+    kind: "body", camera: p.camera, controls: p.controls, setOrbit: p.setOrbit, render: p.render,
+    /** skin なら体の表面、そうでなければ骨格を出す */
+    show(clip, f, skin) {
+      const J = clip.joints[f], [x, , z] = J[PELVIS], far = Math.hypot(x, z), over = far > free ? 1 - free / far : 0;
       p.scene.position.set(-x * over, 0, -z * over);           // 走り込みや走り抜けは、床ごとずらして追う。カメラは2人で共有している
-      const skin = surface && look === "body", doll = avatar && look === "avatar";
-      if (surface) { surface.mesh.visible = skin; if (skin) surface.setFrame(clip.points, f); }
-      if (avatar) { avatar.setVisible(doll); if (doll) avatar.applyFrame(f, new THREE.Vector3(...J[0])); }
-      p.skel.visible = !skin && !doll;
+      surface.mesh.visible = skin; p.skel.visible = !skin;
+      if (skin) surface.setFrame(clip.points, f); else p.setFrame(J);
     },
-    render(dt) { avatar?.update(dt); p.render(); },
-    at: (clip, f, j, move = [0, 0, 0]) => {
-      v.fromArray(clip.body.placed ? clip.body.joints[f][j] : p.disp[f][j]);
-      v.set(v.x + move[0], move[1] === null ? 0 : v.y + move[1], v.z + move[2]).add(p.scene.position).project(p.camera);
+    at: (clip, f, j, [dx, dy, dz] = [0, 0, 0]) => {
+      const [x, y, z] = clip.joints[f][j];
+      v.set(x + dx, y + dy, z + dz).add(p.scene.position).project(p.camera);
       return [(v.x + 1) / 2 * pane.el.clientWidth, (1 - v.y) / 2 * pane.el.clientHeight];
-    },
-    async loadAvatar(clip) {
-      const { createAvatar } = await import("./avatar.js");
-      avatar = await createAvatar("avatar/avatar.vrm", clip.body.joints, clip.pose);
-      avatar.attachRacket(set.hand === "L" ? "left" : "right");
-      p.scene.add(avatar.root);
     },
   });
 }
@@ -223,7 +174,7 @@ function contactMap(set) {
     ${pts.map(label).join("")}</svg>
     <figcaption>打点の位置（cm）。右が${set.gap.words.includes("前") ? "ネット側" : "打つ側"}、縦は足からの高さ</figcaption></figure>`;
   const figure = (clip) => {
-    const J = clip.body.joints[clip.phases.contact], low = Math.min(...[7, 8, 10, 11].map((j) => J[j][1])), at = (j) => [(J[j][0] - J[PELVIS][0]) * 100 * way, -(J[j][1] - low) * 100];
+    const J = clip.joints[clip.phases.contact], low = Math.min(...[7, 8, 10, 11].map((j) => J[j][1])), at = (j) => [(J[j][0] - J[PELVIS][0]) * 100 * way, -(J[j][1] - low) * 100];
     return BONES.map(([a, b]) => { const [p, q] = [at(a), at(b)]; return `<line x1="${p[0].toFixed(1)}" y1="${p[1].toFixed(1)}" x2="${q[0].toFixed(1)}" y2="${q[1].toFixed(1)}" class="stick"/>`; }).join("")
       + `<circle cx="${at(15)[0].toFixed(1)}" cy="${(at(15)[1] - 6).toFixed(1)}" r="8" class="stick"/>`;
   };
@@ -252,9 +203,9 @@ function numbersHtml(set, map) {
 
 // ---- 全体 ---------------------------------------------------------------------
 async function main() {
-  const name = new URLSearchParams(location.search).get("set");
-  if (name && !/^[A-Za-z0-9_-]+$/.test(name)) throw new Error("URL の ?set= が正しくありません");
-  const set = await (name ? loadLesson(name) : loadServe());
+  const name = new URLSearchParams(location.search).get("set") ?? "";
+  if (!/^[A-Za-z0-9_-]+$/.test(name)) throw new Error("見るページが選ばれていません。一覧から開いてください");
+  const set = await load(name);
   const { slots } = set, keys = set.phases.map((p) => p.key), phaseLabel = Object.fromEntries(set.phases.map((p) => [p.key, p.label]));
   const [mine, other] = slots;                               // other は、並べる相手がいなければ undefined
   slots.forEach((s, i) => { s.color = COLORS[i]; s.clip = s.clips.find((c) => !i || c !== mine.clip); s.f = 0; s.part = 0; });
@@ -262,50 +213,41 @@ async function main() {
   document.title = set.heading;
   $("title").textContent = set.heading;
   $("sub").textContent = set.sub;
-  $("links").innerHTML = [...set.links, ["./", "一覧"]].map(([url, text]) => `<a href="${esc(url)}">${esc(text)}</a>`).join("　");
+  $("links").innerHTML = `<a href="report.html?student=${esc(set.student)}">生徒に渡すレポート</a>　<a href="./">一覧</a>`;
   $("about").innerHTML = set.about.map((t) => `<p>${esc(t)}</p>`).join("");
-  // 作る側（tools/）は **強調** 付きで文を書く。安全な形にしてから、太字だけ戻す
-  $("notice").innerHTML = set.warnings.map((t) => `<div class="warn">${esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")}</div>`).join("");
   await Promise.all(slots.map((s) => s.clip.load()));
   $("stage").hidden = false;
 
   // ---- 画面を並べる ----
-  const host = $("panes"), H = set.scene.below + set.scene.above, hasVideo = !!mine.clip.video;
-  for (const s of slots) {
-    s.video = hasVideo ? videoPane(s) : null;
-    s.body = bodyPane(s, set);
-    s.panes = [s.video, s.body].filter(Boolean);
-  }
-  const pairs = { video: hasVideo ? slots.map((s) => s.video) : null, body: slots.map((s) => s.body) };
+  const host = $("panes"), H = set.scene.below + set.scene.above;
+  for (const s of slots) { s.video = videoPane(s); s.body = bodyPane(s, set); s.panes = [s.video, s.body]; }
   const metres = (k) => slots.reduce((a, s) => a + (k === "video" ? s.clip.wide : set.scene.body_w), 0);
-  for (const [k, list] of Object.entries(pairs)) {
-    if (!list) continue;
+  for (const k of ["video", "body"]) {
     const row = document.createElement("div");
     row.className = "pair"; row.dataset.kind = k;
-    row.append(...list.map((p) => p.el));
+    row.append(...slots.map((s) => s[k].el));
     host.insertBefore(row, $("draw"));
   }
   host.style.setProperty("--h", H);
-  const state = { mode: hasVideo ? "both" : "body", look: set.surface ? "body" : "bones", bones: false, playing: false, apart: false, speed: 0.25, pen: false };
+  const state = { mode: "both", skin: true, bones: false, playing: false, apart: false, speed: 0.25, pen: false };
   let dirty = true;
 
-  const visible = () => slots.flatMap((s) => s.panes).filter((p) => state.mode === "both" || state.mode === p.kind);
+  const kinds = () => ["video", "body"].filter((k) => state.mode === "both" || state.mode === k);
+  const visible = () => slots.flatMap((s) => kinds().map((k) => s[k]));
   const draw = createDrawing($("draw"), host, () => visible().map((p) => p.el));
 
   function setMode(mode) {
     state.mode = mode;
-    const on = ["video", "body"].filter((k) => pairs[k] && (mode === "both" || mode === k));
+    const on = kinds();
     for (const el of host.querySelectorAll(".pair")) el.hidden = !on.includes(el.dataset.kind);
     for (const b of $("modes").children) pressed(b, b.dataset.mode === mode);
     $("views").hidden = $("body").hidden = !on.includes("body");
     $("bones").hidden = !on.includes("video");
-    if (!set.surface) $("body").hidden = true;
-    $("avatar").hidden = !slots.every((s) => s.clip.pose);
     layout(); refresh();
   }
   /** 1m を何 px で描くか。横一列と2段のうち、大きく見えるほうにする。再生のボタンまでが1画面に入る高さに収める */
   function layout() {
-    const shown = Object.keys(pairs).filter((k) => pairs[k] && (state.mode === "both" || state.mode === k)).map(metres);
+    const shown = kinds().map(metres);
     const space = $("stage").clientWidth - 2 * parseFloat(getComputedStyle($("stage")).paddingLeft), tall = Math.max(300, innerHeight - 350), gap = 8;
     const one = Math.min((space - (slots.length * shown.length - 1) * gap) / shown.reduce((a, b) => a + b), tall / H);
     const two = shown.length > 1 ? Math.min((space - (slots.length - 1) * gap) / Math.max(...shown), (tall - gap) / 2 / H) : 0;
@@ -331,10 +273,10 @@ async function main() {
   }
   /** 撮影と違う向きから見ているときは、奥行きが推定であることを画面の中に書く */
   function rough(on) {
-    for (const s of slots) { s.body.foot.textContent = "奥行きは推定なので目安"; s.body.foot.hidden = !on || !set.surface; }
+    for (const s of slots) { s.body.foot.textContent = "奥行きは推定なので目安"; s.body.foot.hidden = !on; }
     dirty = true;
   }
-  linkCameras(slots.map((s) => s.body), () => true);
+  linkCameras(slots.map((s) => s.body));
   for (const s of slots) {
     s.body.controls.addEventListener("change", () => { dirty = true; });
     s.body.controls.addEventListener("start", () => { for (const b of $("views").children) pressed(b, false); rough(true); });
@@ -358,7 +300,7 @@ async function main() {
       if (p.kind === "video") {
         hip = at(PELVIS); top = [hip[0], w[1]]; foot = [hip[0], p.el.clientHeight * (1 - set.scene.below / H)];
       } else {
-        const J = s.clip.body.joints[s.f], [h, k] = [J[PELVIS], J[WRIST[set.hand]]];
+        const J = s.clip.joints[s.f], [h, k] = [J[PELVIS], J[WRIST[set.hand]]];
         top = p.at(s.clip, s.f, PELVIS, [0, k[1] - h[1], k[2] - h[2]]); foot = p.at(s.clip, s.f, PELVIS, [0, -h[1], 0]); hip = at(PELVIS);
       }
       const up = Math.min(top[1], hip[1]), seen = Math.hypot(w[0] - top[0], w[1] - top[1]) / (gap / 100 * p.el.clientHeight / H);
@@ -376,10 +318,10 @@ async function main() {
     return d ? `打点の ${Math.abs(d).toFixed(2)}秒${d < 0 ? "前" : "後"}` : "";
   };
   function refresh() {
-    for (const s of slots) for (const p of visible()) if (s.panes.includes(p)) p.show(s.clip, s.f, state.look);
+    for (const s of slots) for (const p of visible()) if (s.panes.includes(p)) p.show(s.clip, s.f, state.skin);
     for (const s of slots) {
       if (s.scrub) s.scrub.value = s.f;
-      if (s.video) { s.video.foot.textContent = "映像はここまで"; s.video.foot.hidden = !s.ended; }
+      s.video.foot.textContent = "映像はここまで"; s.video.foot.hidden = !s.ended;
     }
     const here = keys.find((k) => mine.f === mine.clip.phases[k]);
     for (const b of $("phases").children) pressed(b, b.dataset.key === here);
@@ -454,16 +396,15 @@ async function main() {
   $("beside").parentElement.hidden = !(other?.clips.length > 1);
   if (other) $("beside").innerHTML = other.clips.map((c, i) => `<option value="${i}">${esc(c.label)}</option>`).join("");
   $("beside").onchange = async () => { await put(other, other.clips[$("beside").value]); choose(); move(mine.f); };
-  $("modes").innerHTML = hasVideo ? [["both", "映像と3D"], ["video", "映像"], ["body", "3D"]].map(([k, t]) => `<button data-mode="${k}">${t}</button>`).join("") : "";
-  $("modes").hidden = !hasVideo;
-  $("views").innerHTML = set.viewpoints.map(([t], i) => `<button data-view="${i}">${esc(t)}${i === 0 && hasVideo ? "（撮影と同じ）" : ""}</button>`).join("");
+  $("modes").innerHTML = [["both", "映像と3D"], ["video", "映像"], ["body", "3D"]].map(([k, t]) => `<button data-mode="${k}">${t}</button>`).join("");
+  $("views").innerHTML = set.viewpoints.map(([t], i) => `<button data-view="${i}">${esc(t)}${i === 0 ? "（撮影と同じ）" : ""}</button>`).join("");
   $("phases").innerHTML = set.phases.map((p) => `<button data-key="${esc(p.key)}">${esc(p.label)}</button>`).join("");
   $("inks").innerHTML = INKS.map(([c, t], i) => `<button class="ink" data-ink="${c}" aria-label="${t}" aria-pressed="${i === 0}"><i style="background:${c}"></i></button>`).join("");
   $("numbers").innerHTML = numbers.html; $("numbers").hidden = false;
   if (set.coach) $("coach").innerHTML = `<h2>AIレポート</h2><p class="by">測った数字と論文だけを渡して、AIに書かせた文章です。最後はコーチが確かめてください。</p>${coachHtml(set.coach, (list) => list.length ? `<div class="see">${list.map((s) =>
     `<button data-stroke="${s.stroke}" data-phase="${esc(s.phase)}">${s.stroke}本目の${esc(phaseLabel[s.phase])}を見る</button>`).join("")}</div>` : "")}`;
-  else if (name) $("coach").innerHTML = `<h2>AIレポート</h2><p class="mute">直すところと練習メニューは、まだ付いていません。はじめに1回だけ準備をすると、付けられます（README の「レッスンで使う」）。<br><code>python tools/coach.py --compare ${esc(name)}</code></p>`;
-  $("coach").hidden = !name;
+  else $("coach").innerHTML = `<h2>AIレポート</h2><p class="mute">直すところと練習メニューは、まだ付いていません。はじめに1回だけ準備をすると、付けられます（README の「レッスンで使う」）。<br><code>python tools/coach.py --compare ${esc(name)}</code></p>`;
+  $("coach").hidden = false;
 
   document.addEventListener("click", (e) => {
     const b = e.target.closest("button, .pt");
@@ -482,18 +423,7 @@ async function main() {
   $("speed").onchange = () => { state.speed = +$("speed").value; };
   $("apart").onclick = () => { state.apart = !state.apart; pressed($("apart"), state.apart); tracks(); move(mine.f); };
   $("bones").onclick = () => { state.bones = !state.bones; pressed($("bones"), state.bones); dirty = true; };
-  $("body").onclick = () => { state.look = state.look === "body" ? "bones" : "body"; pressed($("body"), state.look === "bones"); refresh(); };
-  $("avatar").onclick = async () => {
-    const b = $("avatar");
-    if (state.look !== "avatar" && !slots.ready) {
-      b.disabled = true; b.textContent = "読み込み中";
-      try { for (const s of slots) await s.body.loadAvatar(s.clip); slots.ready = true; }
-      catch (err) { b.textContent = "アバターを読めません"; b.title = String(err); return; }
-      b.disabled = false; b.textContent = "アバター";
-    }
-    state.look = state.look === "avatar" ? "bones" : "avatar";
-    pressed(b, state.look === "avatar"); refresh();
-  };
+  $("body").onclick = () => { state.skin = !state.skin; pressed($("body"), !state.skin); refresh(); };
   const setPen = (on) => {
     state.pen = on; pressed($("pen"), on); $("pens").hidden = !on; draw.enable(on);
     for (const s of slots) s.body.setOrbit(!on);
@@ -526,27 +456,26 @@ async function main() {
   function tick(now) {
     const dt = Math.min((now - prev) / 1000, 0.1);
     prev = now;
-    // 動画の頭出しが終わるまで、先へ進まない。3Dだけが先に行くのを防ぐ
-    const busy = visible().some((p) => p.busy);
-    waited = busy ? waited + dt : 0;
-    if (state.playing && (!busy || waited > 0.3)) {
+    // 動画の頭出しが終わるまで、次のコマへ進まない。3Dだけが先に行くのを防ぐ。待った分は、まとめて進める
+    waited = visible().some((p) => p.busy?.()) ? waited + dt : 0;
+    if (state.playing) {
       for (const s of state.apart ? slots : [mine]) {
         s.part += dt * s.clip.fps * state.speed;
-        const n = Math.floor(s.part);
+        const n = waited && waited < 0.3 ? 0 : Math.floor(s.part);
         s.part -= n;
         if (n) move((s.f + n) % s.clip.frames, s);
       }
     }
-    if (dirty || state.look === "avatar") {
+    if (dirty) {
       dirty = false;
-      for (const s of slots) for (const p of s.panes) if (visible().includes(p)) { p.render?.(dt); overlay(s, p); }
+      for (const s of slots) for (const p of s.panes) if (visible().includes(p)) { p.render?.(); overlay(s, p); }
     }
     requestAnimationFrame(tick);
   }
   requestAnimationFrame(tick);
 
   // 残りの打球は、見ている間に読んでおく。選んだときにすぐ出る
-  for (const c of mine.clips) { if (!c.frames) await c.load(); mine.video?.prepare(c); }
+  for (const c of mine.clips) { if (!c.frames) await c.load(); mine.video.prepare(c); }
 }
 
 main().catch((e) => {

@@ -26,16 +26,11 @@ def test_the_list_shows_what_can_be_opened(tmp_path):
                                                      "mine": {"clips": [{"id": "mine_1"}, {"id": "mine_2"}]}, "ref": {"label": "お手本A"}})
     _put(tmp_path / "lessons/s01/report.json", {"reports": [
         {"student": "s01", "domain_label": d, "view": "横", "after": {"date": "2026-12-03"}} for d in ("フォア", "バック")]})
-    _put(tmp_path / "lessons/demo/report.json", {"reports": [
-        {"student": "demo", "domain_label": "ゴルフ", "view": "正面", "after": {"date": "2026-12-24"}, "demo": True}]})
-    _put(tmp_path / "clip.json", {"label": "投球", "domain_label": "野球 投球"})
-    _put(tmp_path / "opera/clip.json", {"label": "発声", "domain_label": "オペラ"})
-    _put(tmp_path / "session.json", {"label": "8月の練習", "serves": [{}, {}, {}]})
+    _put(tmp_path / "lessons/s02/report.json", {"reports": [
+        {"student": "s02", "domain_label": "ゴルフ", "view": "正面", "after": {"date": "2026-12-24"}}]})
     out = pages(tmp_path)
-    assert [p["href"] for p in out] == ["compare.html?set=fore", "compare.html?set=old", "report.html?student=s01&r=0",
-                                       "report.html?student=s01&r=1", "report.html?student=demo&r=0",
-                                       "clip.html", "clip.html?clip=opera", "session.html"]
-    assert out[4]["title"] == "ゴルフ（見本）"                                 # 見本は、日付が新しくても後ろ
+    assert [p["href"] for p in out] == ["compare.html?set=fore", "compare.html?set=old", "report.html?student=s02&r=0",
+                                       "report.html?student=s01&r=0", "report.html?student=s01&r=1"]
     assert out[0]["title"] == "テニス フォアハンド　お手本Aと並べる" and "2本" in out[0]["sub"]
     assert out[0]["thumb"] == "data/compare/fore/mine_1.jpg"
 
@@ -48,11 +43,12 @@ def test_a_page_without_a_reference_is_listed_as_the_players_own(tmp_path):
 
 
 def test_unfinished_videos_come_first_and_finished_ones_last(tmp_path):
-    _put(tmp_path / "clip.json", {"label": "投球", "domain_label": "野球 投球"})
+    _put(tmp_path / "lessons/s01/report.json", {"reports": [
+        {"student": "s01", "domain_label": "フォア", "view": "横", "after": {"date": "2026-12-03"}}]})
     job = {"id": "x", "name": "a.MOV", "running": None, "error": None, "state": "ready"}
     who = {"student": "s01", "date": "2026-12-03"}
     out = pages(tmp_path, [job, {**job, **who, "state": "done"}, {**job, **who, "state": "found", "running": "build"}, {**job, **who, "error": "だめ"}])
-    assert [p["group"] for p in out] == ["途中の動画"] * 3 + ["1本を詳しく見る", "解析が済んだ動画"]
+    assert [p["group"] for p in out] == ["途中の動画"] * 3 + ["生徒に渡すレポート", "解析が済んだ動画"]
     assert [p["sub"] for p in out[:3]] == ["撮り方を選ぶところです", "生徒 s01　2026-12-03　3Dにして解析しています", "生徒 s01　2026-12-03　途中で止まりました"]
     assert out[0]["href"] == "upload.html?id=x" and out[0]["thumb"] == "uploads/x/poster.jpg"
 

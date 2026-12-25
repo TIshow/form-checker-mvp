@@ -6,6 +6,9 @@ GitHub: [#7](https://github.com/TIshow/form-checker-mvp/issues/7)
 関連: リターゲット基盤は [005](005-avatar-retargeting.md) / フェーズ検出は [001](001-contact-and-phase-detection.md) /
 [REDESIGN.md](../REDESIGN.md) で最後に回していた「プロ比較」の具体化
 
+> **2026-12-25**: フェーズ A で作った、アバター2体を並べる画面は外した（[024](024-one-format.md)）。いまの比べるページは、
+> 復元した体をそのまま並べるので、体格の差も出る。「同じ体に揃える」はまだ無い。
+
 ---
 
 ## 背景: なぜプロ比較をやめたのか、そして何が変わったのか

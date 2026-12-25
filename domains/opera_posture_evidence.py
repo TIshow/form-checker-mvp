@@ -1,4 +1,4 @@
-"""オペラ（発声姿勢 × 響き）の根拠表。生成AI（analysis/coach.py）に渡す唯一の「文献」。
+"""オペラ（発声姿勢 × 響き）の根拠表。AIレポート（analysis/lesson_coach.py）に渡す唯一の「文献」。
 
 規律は golf_swing_evidence.py と同じ。**今のところ本文まで確認した文献は無い。**
 姿勢と声の関係を扱う論文は Journal of Voice 等の有料誌に多く、ここにあるのは

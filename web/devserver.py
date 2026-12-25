@@ -10,8 +10,8 @@
 
 ## キャッシュを無効にする理由
 
-標準の http.server はキャッシュ制御を返さないため、ブラウザが古い compare.js や
-avatar.js を掴んだままになり「直したのに変わらない」という誤解を生む。
+標準の http.server はキャッシュ制御を返さないため、ブラウザが古い compare.js を
+掴んだままになり「直したのに変わらない」という誤解を生む。
 
 ## Range に対応する理由
 
@@ -19,9 +19,8 @@ avatar.js を掴んだままになり「直したのに変わらない」とい�
 動画は全体を先頭から流すことしかできず、**シークが黙って無視される**。
 `video.currentTime = 2.58` を書いても 0 のまま、エラーも `seeking` も出ない。
 
-clip.html は「3D骨格のフレーム番号から動画の時刻を決める」作りなので、
-これが無いと**動画だけが常に先頭のまま**になる。実際それで、リリースの
-フレームを表示しているのに動画はセットポジションを映していた。
+見比べるページは「3Dのコマ番号から動画の時刻を決める」作りなので、
+これが無いと**動画だけが常に先頭のまま**になる。
 """
 from __future__ import annotations
 
@@ -69,19 +68,11 @@ def pages(data: pathlib.Path, jobs: list[dict] = ()) -> list[dict]:
                     "href": f"compare.html?set={p.parent.name}",
                     "sub": f"生徒 {s['student']}　{s['date']}　{len(s['mine']['clips'])}本　{s['view']}から",
                     "thumb": f"data/compare/{p.parent.name}/{s['mine']['clips'][0]['id']}.jpg"})
-    if (data / "mine.json").exists() and (data / "reference.json").exists():
-        out.append({"group": "見比べる", "title": "テニス サーブ　2本を並べる", "href": "compare.html", "sub": "骨格とアバター。映像はなし"})
     reports = [(p.parent.name, i, r) for p, d in found("lessons/*/report.json") for i, r in enumerate(d["reports"])]
     reports.sort(key=lambda x: x[2]["after"]["date"], reverse=True)
-    for student, i, r in sorted(reports, key=lambda x: bool(x[2].get("demo"))):         # 見本は後ろ
-        out.append({"group": "生徒に渡すレポート", "title": r["domain_label"] + ("（見本）" if r.get("demo") else ""),
-                    "href": f"report.html?student={student}&r={i}",
+    for student, i, r in reports:
+        out.append({"group": "生徒に渡すレポート", "title": r["domain_label"], "href": f"report.html?student={student}&r={i}",
                     "sub": f"生徒 {r['student']}　{r['after']['date']}　{r['view']}から"})
-    for p, c in found("clip.json") + found("*/clip.json"):
-        name = "" if p.parent == data else f"?clip={p.parent.name}"
-        out.append({"group": "1本を詳しく見る", "title": c["label"], "href": f"clip.html{name}", "sub": c["domain_label"]})
-    for _, s in found("session.json"):
-        out.append({"group": "たくさん打った日のまとめ", "title": s["label"], "href": "session.html", "sub": f"サーブ {len(s['serves'])}本"})
     return out + [f for f in films if f not in out]
 
 

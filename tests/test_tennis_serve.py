@@ -49,14 +49,10 @@ def test_com_height_is_anatomically_plausible():
     assert metrics["com_peak_m"] > metrics["com_low_m"]
 
 
-def test_analyze_json_is_serializable():
-    """Web が返す結果が numpy を残さず json 化できること。"""
-    joints, _ = synth_serve(fps=120.0, good_chain=False)
-    res = analysis.analyze_json(joints, fps=120.0)
-    text = json.dumps(res)  # numpy が残っていれば例外
-    assert "feedback" in res and "joints" in res and "metrics" in res
-    assert len(res["joints"]) == joints.shape[0]
-    assert json.loads(text)["metrics"]["phases"]["contact"] >= 0
+def test_the_numbers_can_be_saved_as_json():
+    """記録（session.json）に書けるように、numpy を残さないこと。"""
+    metrics, feedback = run(good_chain=False)
+    assert json.loads(json.dumps([metrics, feedback]))[0]["phases"]["contact"] >= 0
 
 
 # --------------------------------------------------------------------------

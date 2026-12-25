@@ -13,7 +13,6 @@ r"""レッスンで記録した打球を横に並べて見るページのデー�
     # → http://127.0.0.1:8123/compare.html?set=forehand
 
 一度並べたお手本は、アップロードの画面（`web/upload.html`）でも選べるようになる（`output/` に置いたもの）。
-サーブを GVHMR の復元で比べるのは `tools/make_compare.py`。ページは同じ `web/compare.html`。
 
 ## お手本の数字の扱い
 

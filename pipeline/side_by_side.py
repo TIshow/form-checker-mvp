@@ -221,7 +221,7 @@ def build(folder: str, name: str, ref: Reference | None = None, clips: Path | No
         ref_fps = round(info["fps"], 3)
         joints = reconstruct([ref.video], ref.video.parent, choice, ref_fps, ref.lens)[0]
         pro = read(joints, ref.video, ref_fps, ref.contact, ref.lens)
-        pm = analysis.analyze_json(pro["joints"], ref_fps, ses["domain"], known={"contact": ref.contact})["metrics"]
+        pm = analysis.analyze(pro["joints"], ref_fps, ses["domain"], known={"contact": ref.contact})[0]
         if pm[d.side_key] != hand:
             raise Mismatch("お手本の打つ手（または打ち方）が、生徒の記録と違います")
         if toward(ses["view"], pro["joints"], pm["phases"], hand == "R") != way:

@@ -1,4 +1,4 @@
-"""関節列を、計測の前に整える。時間方向の平滑化と、カメラの傾きの較正（`level_from_upright`）。
+"""関節列を、計測の前に整える。時間方向の平滑化。
 
 ## 何のために平滑化するか
 
@@ -28,8 +28,6 @@
 from __future__ import annotations
 
 import numpy as np
-
-from .skeleton import HEAD, L_ANKLE, R_ANKLE
 
 
 def window_for(fps: float, target_fps: float | None) -> int:
@@ -83,45 +81,3 @@ def lowpass(x: np.ndarray, sigma_s: float, fps: float) -> np.ndarray:
     k = np.exp(-0.5 * (np.arange(-r, r + 1) / (sigma_s * fps)) ** 2)
     long = np.concatenate([2 * x[:1] - x[r:0:-1], x, 2 * x[-1:] - x[-2:-r - 2:-1]])
     return np.apply_along_axis(np.convolve, 0, long, k / k.sum(), "valid")
-
-
-# --------------------------------------------------------------------------
-# 水平を取る（カメラの傾きの較正）
-# --------------------------------------------------------------------------
-
-def level_from_upright(joints: np.ndarray, lo: int, hi: int) -> tuple[np.ndarray, float]:
-    """直立している区間 [lo, hi) の頭−足首の向きを鉛直として、関節列全体を回す。
-
-    カメラ空間で返す手法（SAM 3D Body）の「上」はカメラの −Y で、カメラの
-    傾きがそのまま乗る。さらに単眼の復元は**奥行き方向の体の傾き**を決められない
-    （一枚の絵では「前に傾いた体」と「上を向いたカメラ」が同じに写る）。
-    ゴルフの正面撮りで前傾角が GVHMR と 18.7° 食い違ったが、カメラの傾きと
-    復元のバイアスの内訳は映像だけからは分からない。
-
-    床の平面から法線を出す案は2度捨てた——SMPL24 の足の点は一直線に並び、
-    MHR のかかと・つま先は奥行きの推定が不安定で、どちらも GVHMR 基準と
-    一致しなかった。代わりに**撮影の最初に1秒、直立して腕を下ろす**という
-    撮り方を決め、その区間の頭−足首を鉛直にする。カメラの傾きも、直立姿勢での
-    復元のバイアスも、まとめて打ち消せる。人の直立は 1〜2° で再現できる。
-
-    戻り値: (回転後の関節列, 直した角度[deg])。区間が無効なら回さない。
-    """
-    J = np.asarray(joints, dtype=float)
-    lo, hi = max(0, int(lo)), min(len(J), int(hi))
-    if hi - lo < 1:
-        return J, 0.0
-    seg = J[lo:hi]
-    up = (seg[:, HEAD] - (seg[:, L_ANKLE] + seg[:, R_ANKLE]) / 2).mean(0)
-    n = np.linalg.norm(up)
-    if n < 1e-6:
-        return J, 0.0
-    up /= n
-    # 現在の上軸（成分が最大の軸）に up を重ねる回転
-    ax = int(np.argmax(np.abs(up)))
-    target = np.zeros(3); target[ax] = np.sign(up[ax])
-    v = np.cross(up, target); s_ = np.linalg.norm(v); c = float(up @ target)
-    if s_ < 1e-9:
-        return J, 0.0
-    vx = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
-    R = np.eye(3) + vx + vx @ vx * ((1 - c) / s_ ** 2)
-    return J @ R.T, float(np.degrees(np.arctan2(s_, c)))

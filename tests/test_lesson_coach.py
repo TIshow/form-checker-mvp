@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 import domains
-from analysis import coach, lesson_coach as L
+from analysis import lesson_coach as L
 from analysis import progress as P
 from domains.tennis_forehand_evidence import EVIDENCE, PAPERS
 from pipeline import records, report
@@ -179,5 +179,5 @@ def test_a_domain_without_evidence_gives_an_empty_table():
 
 def test_ask_returns_the_text_and_who_answered():
     client = _Client("本文")
-    assert coach.ask("s", "p", "m", client) == ("本文", "answered-by")
+    assert L.ask("s", "p", "m", client) == ("本文", "answered-by")
     assert client.sent[0]["output_config"] == {"effort": "high"} and client.sent[0]["fallbacks"] == "default"

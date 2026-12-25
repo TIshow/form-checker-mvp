@@ -74,7 +74,7 @@ def scenes(coach: dict, ses: dict, folder: Path) -> list[dict]:
 
 
 def build_reports(student: str, before: str | None = None, after: str | None = None,
-                  comment: str = "", store: Path = LESSONS, demo: bool = False) -> list[dict]:
+                  comment: str = "", store: Path = LESSONS) -> list[dict]:
     """その日に記録した、打ち方と向きの組ごとに1つずつ。"""
     all_ = recorded(student, store)
     days = sorted({r[0] for r in all_})
@@ -101,7 +101,7 @@ def build_reports(student: str, before: str | None = None, after: str | None = N
         folder = folder_of(student, after, domain, view, store)
         coach = written(folder, b)
         return {"student": student, "folder": str(folder.relative_to(store)), "domain_label": short(d.label), "view": short(d.views[view]),
-                "method": b["method"], "fps": b["fps"], "comment": comment, "demo": demo, "note": note,
+                "method": b["method"], "fps": b["fps"], "comment": comment, "note": note,
                 "coach": coach and {**coach, "scenes": scenes(coach, b, folder)},
                 "phase_labels": d.phase_labels, "before": side(a) if a else None, "after": side(b), **res}
 
