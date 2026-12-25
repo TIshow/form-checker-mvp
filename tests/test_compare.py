@@ -1,7 +1,10 @@
 """お手本と横に並べるページ: 足と床、左右、切り出す枠、スロー動画の戻し方。"""
 import re
+import shutil
 import subprocess
 import sys
+import zlib
+from pathlib import Path
 
 import imageio_ffmpeg
 import numpy as np
@@ -83,6 +86,31 @@ def test_the_body_is_not_mirrored():
     N, _ = surface.place(held, 0.0, *J[c, S.PELVIS, [0, 2]])
     seen, put = (X[c] - X[c, S.PELVIS] for X in (J, N))
     np.testing.assert_allclose(put, seen * [1, -1, -1], atol=0.02)
+
+
+def test_the_surface_is_stored_small_and_comes_back_exactly():
+    """1コマで int16 の端から端へ跳んでも、1つも違わずに戻ること。"""
+    J, _ = _filmed(shake=0.001)
+    V = ((_skin(J) - J[:, :1]) * 1e4).round().astype(np.int16)
+    np.testing.assert_array_equal(surface.unpack(surface.pack(V)), V)
+    small = zlib.compress(surface.pack(V).tobytes())
+    assert len(small) < 0.4 * V.nbytes and len(small) < 0.6 * len(zlib.compress(V.tobytes()))
+    wild = np.random.default_rng(0).integers(-32768, 32768, (5, 7, 3), np.int16)
+    wild[1:3, 0] = [[-32768] * 3, [32767] * 3]
+    np.testing.assert_array_equal(surface.unpack(surface.pack(wild)), wild)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js がありません")
+def test_the_page_unpacks_what_was_packed_here(tmp_path):
+    """小さくするのは Python、戻すのは画面の JavaScript。片方だけ変えて3Dが壊れないよう、同じ値に戻ることを確かめる。"""
+    V = np.random.default_rng(1).integers(-32768, 32768, (4, 9, 3), np.int16)
+    (tmp_path / "v.bin").write_bytes(zlib.compress(surface.pack(V).tobytes()))
+    page = (Path(__file__).parents[1] / "web/surface.js").read_text().replace('import * as THREE from "three";', "")
+    ask = f"""import fs from "node:fs";
+const points = await unpack(new Blob([fs.readFileSync({str(tmp_path / "v.bin")!r})]), {V.shape[1]});
+process.stdout.write(new Uint8Array(points.buffer));"""
+    got = subprocess.run(["node", "--input-type=module"], input=(page + ask).encode(), capture_output=True, check=True).stdout
+    np.testing.assert_array_equal(np.frombuffer(got, "<i2").reshape(4, 3, 9).transpose(0, 2, 1), V)
 
 
 def test_the_surface_follows_the_joints():

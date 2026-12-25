@@ -8,8 +8,10 @@ import pytest
 
 import domains
 from analysis import progress as P
+from core import surface
 from pipeline import reconstruction, records, report
 from pipeline.files import write_json
+from pipeline.strokes import mark_of
 from tests.synth import synth_batting, synth_golf, synth_pitch, synth_serve, synth_standing, synth_stroke
 
 #: 競技ごとの合成動作
@@ -356,7 +358,7 @@ def test_the_second_method_gets_a_box_that_fits_the_body(monkeypatch, tmp_path):
     monkeypatch.setattr(reconstruction, "video_info", lambda v: {"width": 1000, "height": 800})
     assert reconstruction.box_for(Path("x.mp4"), tmp_path, None) == [[1.0, 2, 3, 4]] * 8
     body = np.array([[-0.4, -0.9, 0], [0.5, 0.8, 0], [0, 0, 0.1]])                      # 6m 先の、高さ 1.7m の体
-    np.save(tmp_path / "s3_vertices.npy", np.repeat((body * 1e4).round().astype(np.int16)[None], 8, 0))
+    np.savez_compressed(tmp_path / "s3_surface.npz", packed=surface.pack(np.repeat((body * 1e4).round()[None], 8, 0)), faces=np.zeros((1, 3), np.uint16))
     np.save(tmp_path / "s3_cam_t.npy", np.repeat([[0.0, 0, 6]], 8, 0))
     f = np.hypot(1000, 800) / 6                                                         # 6m 先の 1m が何 px か
     room = 0.015 * 1.7 * f
@@ -382,6 +384,21 @@ def test_results_that_do_not_line_up_are_not_recorded(cloud, monkeypatch):
     monkeypatch.setattr(reconstruction, "combine", uneven)
     with pytest.raises(SystemExit, match="serve_0.mp4"):
         cloud.run(cloud.videos[:1], "both")
+
+
+def test_a_serve_is_recorded_with_its_video_like_a_stroke(tmp_path, monkeypatch):
+    """動画から直接記録する競技でも、ストロークと同じ形で、どの動画の動作かが残ること。"""
+    videos, joints = [], []
+    for i in range(2):
+        videos.append(tmp_path / f"serve_{i}.mp4")
+        videos[i].write_bytes(bytes([i]))
+        joints.append(tmp_path / str(i) / "s3_joints.npy")
+        joints[i].parent.mkdir()
+        np.save(joints[i], synth_serve(fps=30)[0] + np.random.default_rng(i).normal(0, 0.001, (1, 24, 3)))
+    monkeypatch.setattr(records, "reconstruct", lambda *asked: joints)
+    ses = records.add_videos("s01", "2026-12-24", "side", 30, videos, "tennis_serve", "sam3d", store=tmp_path / "store")
+    assert [(s["clip"], s["video"]) for s in ses["swings"]] == [(str(v), mark_of(v)) for v in videos]
+    assert ses["lens_mm"] == 24 and records.made_from(mark_of(videos[1]), tmp_path / "store") == [("s01", "2026-12-24")]
 
 
 def test_a_recut_video_with_the_same_name_is_not_mistaken_for_the_old_one(cloud):

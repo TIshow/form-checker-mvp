@@ -18,7 +18,7 @@ from analysis import progress
 from core.combine import combine
 from core.filter import temporal_smooth, window_for
 from core.geometry import focal_px
-from core.surface import outline
+from core.surface import outline, unpack
 from pipeline.files import digest
 from pipeline.people import person_boxes
 from pipeline.video import video_info
@@ -84,9 +84,10 @@ def cloud(parts: tuple[str, ...]):
             video.read_bytes(), video.name, boxes=boxes, lens_mm=lens)
 
 
-def body_surface(folder: Path) -> np.ndarray:
-    """SAM 3D Body が出した体の表面。関節列と同じカメラ座標 [m]、(F, 頂点, 3)。"""
-    return np.load(folder / "s3_vertices.npy") / 1e4 + np.load(folder / "s3_cam_t.npy")[:, None]
+def body_surface(folder: Path) -> tuple[np.ndarray, np.ndarray]:
+    """SAM 3D Body が出した体の表面。頂点 (F, 頂点, 3)（関節列と同じカメラ座標 [m]）と、面ごとの頂点の番号 (面, 3)。"""
+    with np.load(folder / "s3_surface.npz") as f:
+        return unpack(f["packed"]) / 1e4 + np.load(folder / "s3_cam_t.npy")[:, None], f["faces"]
 
 
 def box_for(video: Path, folder: Path, lens: float | None) -> list:
@@ -94,10 +95,10 @@ def box_for(video: Path, folder: Path, lens: float | None) -> list:
 
     GVHMR は枠の大きさから距離を決めるので、枠が揺れると体が前後に揺れる。
     """
-    if (folder / "s3_vertices.npy").exists():
+    if (folder / "s3_surface.npz").exists():
         info = video_info(str(video))
         size = info["width"], info["height"]
-        boxes = outline(body_surface(folder), focal_px(*size, lens), size)
+        boxes = outline(body_surface(folder)[0], focal_px(*size, lens), size)
     else:
         boxes = person_boxes(video)
     return boxes.round(1).tolist()

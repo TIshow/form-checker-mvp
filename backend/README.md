@@ -40,7 +40,8 @@ python -m analysis --joints output/x_s3/s3_joints.npy --fps 24 --domain baseball
 - イメージ定義を変えると20分以上のビルドが走る
 - 人物検出は同梱の vitdet（detectron2）ではなく GEM-X 側の YOLOX。ライセンスが軽く、イメージに既にある
 - 配列で渡すフレームは **RGB**。cv2 の BGR をそのまま渡すと、エラーなしで精度だけ落ちる
-- 出力は `s3_joints.npy`（SMPL24。骨盤・脊椎は導出）、`s3_mhr_keypoints.npy`（手を含む生の70点）、`s3_boxes.npy`（画像上の箱。左右の向きの検算用）
+- 出力は `s3_joints.npy`（SMPL24。骨盤・脊椎は導出）、`s3_mhr_keypoints.npy`（手を含む生の70点）、`s3_boxes.npy`（画像上の箱。左右の向きの検算用）、
+  `s3_surface.npz`（体の表面。`core/surface.py` の `pack` で小さくしてから送る）、`s3_cam_t.npy`（その置き場所）
 - **動画を切り詰めなくてよい。** 1フレームずつ独立に推定するので、GVHMR のような前後の立ち姿によるドリフトが無い
 
 ---

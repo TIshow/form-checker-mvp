@@ -11,7 +11,7 @@
  */
 import * as THREE from "three";
 import { BONES, createPane, linkCameras } from "./skeleton.js";
-import { createSurface } from "./surface.js";
+import { createSurface, unpack } from "./surface.js";
 import { createDrawing } from "./drawing.js";
 import { coachHtml, day, esc } from "./coach.js";
 
@@ -37,8 +37,8 @@ async function load(name) {
   const clip = (c, more) => ({
     ...c, ...more, video: `${base}${c.id}.mp4`, thumb: `${base}${c.id}.jpg`,
     async load() {
-      const [d, points] = await Promise.all([get(`${base}${c.id}.json`), get(`${base}${c.id}.bin`, "arrayBuffer")]);
-      Object.assign(this, { fps: d.fps, phases: d.phases, frames: d.joints.length, joints: d.joints, onVideo: d.on_video, points: new Int16Array(points) });
+      const [d, packed] = await Promise.all([get(`${base}${c.id}.json`), get(`${base}${c.id}.bin`, "blob")]);
+      Object.assign(this, { fps: d.fps, phases: d.phases, frames: d.joints.length, joints: d.joints, onVideo: d.on_video, points: await unpack(packed, arm.byteLength) });
     },
   });
   const [way, words] = set.gap || [], { ref } = set, wide = Math.max(...set.mine.clips.map((c) => c.video_w));

@@ -232,7 +232,7 @@ def rally(monkeypatch, tmp_path):
             box = [0, 0, 300, 1080] if n in stranger else [800, 200, 1200, 1000]
             made[name] = {"s3_joints.npy": J, "s3_boxes.npy": np.array([box] * len(J), float)}
             rows.append({"no": n, "kind": guess, "clip": name, "contact_in_clip": T["contact"], "where": [0.5, 0.5]})
-        (folder / "strokes.json").write_text(json.dumps({"view": "side", "hand": "right", "fps": 30, "strokes": rows}))
+        (folder / "strokes.json").write_text(json.dumps({"mark": "0123456789ab", "view": "side", "hand": "right", "fps": 30, "lens_mm": 24, "strokes": rows}))
 
     @contextmanager
     def fake(parts):

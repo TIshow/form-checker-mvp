@@ -7,12 +7,14 @@ import json
 import struct
 import sys
 import time
+import zlib
 from contextlib import contextmanager
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from core import surface
 from pipeline import people, reconstruction, records, side_by_side, strokes, uploads
 from pipeline.files import digest, write_json
 from pipeline.video import describe, ffmpeg
@@ -41,8 +43,8 @@ def cloud_result(kind: str, n: int, camera: str = "side_right", hand: str = "rig
     J, _ = filmed(kind=kind, camera=camera, hand=hand, fps=FPS)
     J = J + np.random.default_rng(n).normal(0, 0.002, J.shape)
     at = J[:, 0]
-    return {"sam3d": {"s3_joints.npy": J, "s3_vertices.npy": ((skin(J) - at[:, None]) * 1e4).astype(np.int16), "s3_cam_t.npy": at,
-                      "s3_faces.npy": np.zeros((4, 3), int), "s3_boxes.npy": np.array([[0, 0, *SIZE]] * len(J), float)},
+    body = {"packed": surface.pack(((skin(J) - at[:, None]) * 1e4).round()), "faces": np.zeros((4, 3), np.uint16)}
+    return {"sam3d": {"s3_joints.npy": J, "s3_surface.npz": body, "s3_cam_t.npy": at, "s3_boxes.npy": np.array([[0, 0, *SIZE]] * len(J), float)},
             "gvhmr": {"gv_cam_joints.npy": J, "gv_joints.npy": J * [1, -1, -1]}}
 
 
@@ -80,7 +82,8 @@ def desk(film, monkeypatch, tmp_path):
             kind = about.pop("kind", None) or video.stem.split("_")[1]
             out = {}
             for name, a in cloud_result(kind, int(digest(video)[:6], 16), **about)[part].items():
-                np.save(buf := io.BytesIO(), a)
+                buf = io.BytesIO()
+                np.savez_compressed(buf, **a) if isinstance(a, dict) else np.save(buf, a)
                 out[name] = buf.getvalue()
             return out
         yield send
@@ -152,6 +155,24 @@ def test_the_chosen_strokes_become_pages_and_a_report(desk):
     assert not (uploads.UPLOADS / job_id / "video.mov").exists()                    # 元の動画の写しは、もう要らない
     assert uploads.choices()["students"] == [{"id": "s09", "last": "2026-12-01", "view": "side", "hand": "right"}]
     assert uploads.choices()["next"] == "s10"
+
+
+def test_the_page_gets_the_surface_around_the_joints(desk):
+    """画面が読む体の表面を、画面と同じ手順（web/surface.js の unpack）で戻すと、同じコマの関節を包んでいること。"""
+    desk.whole("forehand.mov")
+    page = uploads.PAGES / "compare/s09-20261201-forehand-side"
+    J = np.array(json.loads((page / "mine_1.json").read_text())["joints"])
+    n = (page / "arm.bin").stat().st_size
+    V = surface.unpack(np.frombuffer(zlib.decompress((page / "mine_1.bin").read_bytes()), np.uint8).reshape(2, len(J), 3, n)) / 1e4
+    np.testing.assert_allclose(V.reshape(len(J), -1, 32, 3).mean(2), [[(j[a] + j[b]) / 2 for a, b in surface.BONES] for j in J], atol=0.03)
+
+
+def test_a_recut_stroke_is_not_shown_with_the_3d_of_the_old_one(desk):
+    desk.whole("forehand.mov")
+    clip = next((uploads.UPLOADS).glob("*/clips/*.mp4"))
+    clip.write_bytes(another(clip.read_bytes(), 5))
+    with pytest.raises(SystemExit, match="復元したときと違います"):
+        side_by_side.build("s09/2026-12-01/tennis_forehand-side", "x", store=uploads.LESSONS, web=uploads.PAGES / "compare")
 
 
 def test_choosing_again_replaces_only_what_came_from_the_same_video(desk):

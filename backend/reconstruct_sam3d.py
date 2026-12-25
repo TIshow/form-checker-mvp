@@ -251,6 +251,7 @@ def reconstruct(video_bytes: bytes, name: str,
 
     from core.convert import mhr70_to_smpl24, verify_mhr_names
     from core.geometry import focal_px
+    from core.surface import pack
 
     bad = verify_mhr_names(list(mhr_names))
     if bad:
@@ -353,16 +354,14 @@ def reconstruct(video_bytes: bytes, name: str,
     # （骨盤の x の増減と箱の中心の増減が同符号なら OpenCV 慣習で合っている）。
     np.save(bbuf, boxes.astype(np.float32))
     # 体の表面（MHR、Apache-2.0）。頂点は s3_mhr_keypoints から pred_cam_t を引いた座標と同じ原点
-    vbuf, fbuf, tbuf = io.BytesIO(), io.BytesIO(), io.BytesIO()
-    np.save(vbuf, np.stack(verts))
-    np.save(fbuf, np.asarray(estimator.faces, dtype=np.int32))
+    vbuf, tbuf = io.BytesIO(), io.BytesIO()
+    np.savez_compressed(vbuf, packed=pack(np.stack(verts)), faces=np.asarray(estimator.faces, dtype=np.uint16))
     np.save(tbuf, np.stack(cams).astype(np.float32))
     return {
         "s3_joints.npy": jbuf.getvalue(),
         "s3_mhr_keypoints.npy": kbuf.getvalue(),
         "s3_boxes.npy": bbuf.getvalue(),
-        "s3_vertices.npy": vbuf.getvalue(),
-        "s3_faces.npy": fbuf.getvalue(),
+        "s3_surface.npz": vbuf.getvalue(),
         "s3_cam_t.npy": tbuf.getvalue(),
         "_fps": str(video_fps or ""),
         "_missing": str(len(missing)),

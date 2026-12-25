@@ -34,6 +34,25 @@ BONES = tuple((PARENTS[j], j) for j in range(1, len(PARENTS)))
 HIPS, CHEST = [PELVIS, L_HIP, R_HIP, SPINE1, SPINE2], [SPINE3, NECK, L_COLLAR, R_COLLAR, L_SHOULDER, R_SHOULDER]
 
 
+def pack(points: np.ndarray) -> np.ndarray:
+    """頂点 (F, V, 3)（0.1mm 刻みの int16）を、圧縮がよく効く並びに直す。(2, F, 3, V) の uint8。
+
+    体は1コマでは少ししか動かないので、前のコマとの差にすると、ほとんどが小さい数になる。それを下の桁と上の桁に
+    分けて並べると、zlib で約3分の1になる。`unpack` で、1つも違わずに元へ戻る。
+    画面のほうで戻すのは `web/surface.js` の `unpack`。
+    """
+    x = points.astype("<i2").transpose(0, 2, 1)
+    step = x.copy()
+    step[1:] -= x[:-1]                                                  # int16 をはみ出しても、足し戻せば元に戻る
+    return np.moveaxis(np.ascontiguousarray(step).view(np.uint8).reshape(*step.shape, 2), -1, 0)
+
+
+def unpack(packed: np.ndarray) -> np.ndarray:
+    """`pack` の逆。"""
+    low, high = packed.astype(np.uint16)
+    return (low | high << 8).astype(np.int16).cumsum(0, dtype=np.int16).transpose(0, 2, 1)
+
+
 def outline(vertices: np.ndarray, focal: float, size: tuple[int, int]) -> np.ndarray:
     """体の表面（カメラ座標）を映像に戻し、ちょうど囲む枠 [左, 上, 右, 下] [px] にする。(F, 4)
 

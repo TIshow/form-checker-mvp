@@ -19,7 +19,7 @@ from domains.base import short
 from domains.tennis_stroke import stroke_of
 from pipeline.files import LESSONS, write_json
 from pipeline.reconstruction import CHOICES, method_name, reconstruct, steady
-from pipeline.strokes import KINDS
+from pipeline.strokes import KINDS, mark_of
 from pipeline.video import LENS_MM, video_info
 
 #: --clips から使う本数の上限。打ち方ごと
@@ -81,7 +81,7 @@ def add(student: str, day: str, view: str, fps: float, joints: list[Path], domai
     """関節列を1回ぶんの記録として保存する。同じ日に足すと、続きとして加わる。
 
     known は1本ごとの、音などで分かっている局面（`analysis.analyze`）。came は1本ごとの出どころで、
-    clip が切り出した1本の動画、video が元の動画の印（`add_clips`）。
+    clip が1本の動画の場所、video が元の動画の印（`strokes.mark_of`）。関節列から直接記録したときだけ、無い。
     redo なら、その日の同じ競技・同じ向きの記録を捨てて作り直す（復元の結果は残る）。
     """
     kinds = {progress.kind_of_file(j) for j in joints}
@@ -192,7 +192,7 @@ def add_clips(student: str, day: str, clips: Path, method: str, drop: set[int] =
         cut = json.loads((clips / "strokes.json").read_text())
     except FileNotFoundError:
         raise SystemExit(f"{clips} に strokes.json がありません。先に tools/find_strokes.py で切り出してください") from None
-    called, lens, mark = method_name(method), cut.get("lens_mm", LENS_MM), cut.get("mark") or clips.name
+    called, lens, mark = method_name(method), cut["lens_mm"], cut["mark"]
     again = lambda s: redo and s.get("video") == mark          # 同じ動画から、前に記録したもの
     folders = {name: folder_of(student, day, name, cut["view"], store) for name in STROKES}
     for name, folder in folders.items():
@@ -233,4 +233,5 @@ def add_videos(student: str, day: str, view: str, fps: float, videos: list[Path]
     """1本に1回の動作だけが入った動画（サーブ、ゴルフなど）を復元し、記録する。"""
     check(domain, view, focus, method_name(method))
     joints = reconstruct(videos, Path(store) / safe(student) / day / "recon", method, fps, lens)
-    return add(student, day, view, fps, joints, domain, focus, store, redo=redo, lens=lens)
+    came = [{"clip": str(v.resolve()), "video": mark_of(v)} for v in videos]
+    return add(student, day, view, fps, joints, domain, focus, store, redo=redo, lens=lens, came=came)

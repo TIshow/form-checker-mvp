@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -72,10 +73,7 @@ def read(joints_path: Path, video: Path, fps: float, contact: float, lens: float
     raw = np.load(joints_path)
     check_left_right(joints_path, raw)
     d = joints_path.parent
-    try:
-        V = body_surface(d)
-    except FileNotFoundError:
-        raise SystemExit(f"{d} に体の表面がありません。2026-12-25 より前の復元なので、フォルダを消してからやり直してください") from None
+    V, faces = body_surface(d)
     info = video_info(str(video))
     if not info or info["frames"] != len(raw):
         raise SystemExit(f"{video} のコマ数が復元と合いません（動画 {info and info['frames']}、復元 {len(raw)}）")
@@ -83,7 +81,7 @@ def read(joints_path: Path, video: Path, fps: float, contact: float, lens: float
     J = steady(raw, fps, progress.METHODS[kind])
     body = None if kind == "s3" else np.load(d / "s3_joints.npy")       # 表面は SAM 3D Body のものなので、関節へ移す
     return {"video": video, "fps": fps, "contact": contact, "size": size, "focal": focal_px(*size, lens),
-            "joints": J, "faces": d / "s3_faces.npy", "held": surface.hold_feet(J, V, fps, body)}
+            "joints": J, "faces": faces, "held": surface.hold_feet(J, V, fps, body)}
 
 
 def on_video(clip: dict) -> np.ndarray:
@@ -135,7 +133,7 @@ def write_clip(clip: dict, name: str, label: str, phases: dict, slope: float, wh
     if np.abs(V).max() > 3.27:
         # 走り込んだ始めのほうなど。int16（0.1mm 刻み）に入らない
         raise SystemExit(f"{label}: 打点から 3.2m 以上離れているコマがあります。もっと短く切ってください")
-    (out / f"{name}.bin").write_bytes((V * 1e4).round().astype("<i2").tobytes())
+    (out / f"{name}.bin").write_bytes(zlib.compress(surface.pack((V * 1e4).round()).tobytes()))
     limit = f",scale=-2:{1080}" if box[3] > 1080 else ""
     # コマ番号で時刻を決めるので、間引きや水増しが起きないよう、1枚ずつ等間隔に並べ直す
     ffmpeg("-i", src, "-an", "-vf", f"{crop(box, clip['size'])}{limit},setpts=N/{fps}/TB", "-r", str(fps),
@@ -173,24 +171,18 @@ def viewpoints(view: str, x: float) -> list[list]:
     return [list(v) for v in at.items()] + [["上", [0, 1, 0]]]
 
 
-def videos_of(ses: dict, clips: Path | None) -> list[Path]:
-    """記録の打球の、切り出した動画。中身が復元したときと同じかも確かめる。clips は、置き場所を記録していない古い記録のためのもの。"""
-    if clips:
-        files = sorted(clips.glob("*.mp4"))
-    elif all("clip" in s for s in ses["swings"]):
-        files = [Path(s["clip"]) for s in ses["swings"]]
-    else:
-        raise SystemExit("切り出した動画の場所が記録されていません。--clips で、切り出したフォルダを渡してください")
-    made = {folder_name(v, m, ses.get("lens_mm")): v for v, m in zip(files, check_videos(files, ses["fps"]))}
-    want = [Path(s["source"]).parent.name for s in ses["swings"]]
-    for w in want:
-        if w not in made:
-            raise SystemExit(f"{w} を復元した動画が見つかりません（切り出し直すと、中身が変わります）")
-    return [made[w] for w in want]
+def videos_of(ses: dict) -> list[Path]:
+    """記録の打球の動画。中身が、復元したときと同じかも確かめる。"""
+    if any("clip" not in s for s in ses["swings"]):
+        raise SystemExit("関節列から直接記録した打球が入っています（--joints）。映像が無いので、並べられません")
+    files = [Path(s["clip"]) for s in ses["swings"]]
+    for s, v, mark in zip(ses["swings"], files, check_videos(files, ses["fps"])):
+        if folder_name(v, mark, ses["lens_mm"]) != Path(s["source"]).parent.name:
+            raise SystemExit(f"{v} の中身が、復元したときと違います。切り出し直したなら、記録もやり直してください（tools/lesson.py add --redo）")
+    return files
 
 
-def build(folder: str, name: str, ref: Reference | None = None, clips: Path | None = None, label: str = "生徒",
-          store: Path = LESSONS, web: Path = PAGES / "compare") -> dict:
+def build(folder: str, name: str, ref: Reference | None = None, label: str = "生徒", store: Path = LESSONS, web: Path = PAGES / "compare") -> dict:
     """記録 folder の打球を並べたデータを web/<name>/ に作る。
 
     ref を渡すと、お手本の1本を右に出せる。お手本の復元がまだなら、ここで行う。渡さなければ、本人の打球どうしを並べる。
@@ -207,8 +199,8 @@ def build(folder: str, name: str, ref: Reference | None = None, clips: Path | No
     if any("known" not in s for s in ses["swings"]):
         raise SystemExit("打点の時刻が記録されていません。tools/find_strokes.py で切り出したクリップを使ってください")
     print(f"生徒の {len(ses['swings'])}本を読みます")
-    mine = [read(Path(s["source"]), v, ses["fps"], s["known"]["contact"], ses.get("lens_mm"))
-            for s, v in zip(ses["swings"], videos_of(ses, clips))]
+    mine = [read(Path(s["source"]), v, ses["fps"], s["known"]["contact"], ses["lens_mm"])
+            for s, v in zip(ses["swings"], videos_of(ses))]
     hand = ses["swings"][0]["metrics"][d.side_key]
     ways = [toward(ses["view"], c["joints"], s["metrics"]["phases"], hand == "R") for c, s in zip(mine, ses["swings"])]
     way = max(set(ways), key=ways.count)
@@ -239,7 +231,7 @@ def build(folder: str, name: str, ref: Reference | None = None, clips: Path | No
         jobs.append((pro, "ref", ref.label, pm["phases"], surface.floor_slope([pro["held"]["spots"]]), True))
     with ThreadPoolExecutor(4) as pool:
         items = list(pool.map(lambda j: write_clip(*j, tmp), jobs))
-    faces = np.load(jobs[-1][0]["faces"])                              # 頂点と面の並びは、どの復元でも同じ
+    faces = jobs[-1][0]["faces"]                                       # 頂点と面の並びは、どの復元でも同じ
     (tmp / "faces.bin").write_bytes(faces.astype("<u2").tobytes())
     (tmp / "arm.bin").write_bytes(arm_weight(jobs[-1][0]["held"]["where"], hand == "R").tobytes())
 

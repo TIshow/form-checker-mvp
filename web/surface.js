@@ -1,5 +1,5 @@
 /**
- * 体の表面（ポリゴン）を描く。tools/compare_lesson.py が書き出したもので、形は SAM 3D Body、位置は記録した関節に合わせてある。
+ * 体の表面（ポリゴン）を描く。pipeline/side_by_side.py が書き出したもので、形は SAM 3D Body、位置は記録した関節に合わせてある。
  *
  * 頂点の並びはどのクリップでも同じなので、面と「打つ腕」の印は1回だけ読む。
  * 体は灰色、打つ腕だけに色を付ける。どちらの腕で打っているかを、向きを変えても見失わないため。
@@ -7,6 +7,20 @@
 import * as THREE from "three";
 
 const BODY = 0xb4beb9;
+
+/**
+ * 詰めてある頂点（core/surface.py の pack）を元に戻す。前のコマとの差が、下の桁・上の桁の順に入っている。
+ *
+ * @param file 体の表面のファイル (Blob)
+ * @param n    頂点の数
+ * @returns    全コマぶんの頂点 (Int16Array、0.1mm 刻み)。[コマ][x, y, z][頂点] の順
+ */
+export async function unpack(file, n) {
+  const bytes = new Uint8Array(await new Response(file.stream().pipeThrough(new DecompressionStream("deflate"))).arrayBuffer());
+  const count = bytes.length / 2, points = new Int16Array(count), frame = n * 3;
+  for (let i = 0; i < count; i++) points[i] = (bytes[i] | bytes[count + i] << 8) + (i < frame ? 0 : points[i - frame]);
+  return points;
+}
 
 /**
  * @param faces 面の頂点番号 (Uint16Array)
@@ -27,10 +41,12 @@ export function createSurface(faces, arm, color) {
   const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72 }));
   mesh.frustumCulled = false;       // 頂点を毎コマ書き換えるので、最初の形で「画面の外」と判定させない
 
-  /** points は全コマぶんの頂点（Int16Array、0.1mm 刻み）。f コマ目の形にする */
+  /** points は `unpack` が返したもの。f コマ目の形にする */
   function setFrame(points, f) {
-    const from = f * n * 3;
-    for (let i = 0; i < n * 3; i++) pos[i] = points[from + i] * 1e-4;
+    for (let a = 0; a < 3; a++) {
+      const from = (f * 3 + a) * n;
+      for (let i = 0; i < n; i++) pos[i * 3 + a] = points[from + i] * 1e-4;
+    }
     nor.fill(0);
     // 頂点の法線 = まわりの面の法線の和。three の computeVertexNormals は、この大きさだと1コマに数ms掛かる
     for (let i = 0; i < faces.length; i += 3) {

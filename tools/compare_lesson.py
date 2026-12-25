@@ -35,7 +35,6 @@ from pipeline.side_by_side import Reference, build  # noqa: E402
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--lesson", required=True, help="記録の場所（lessons/ から下）。例: s01/2026-12-03/tennis_forehand-side")
-    ap.add_argument("--clips", type=Path, help="切り出したフォルダ。その場所が記録に無い、古い記録のときだけ要る")
     ap.add_argument("--ref", type=Path, help="お手本の動画。1本だけ入ったもの")
     ap.add_argument("--ref-contact", type=float, help="お手本の打点。動画の先頭からの秒")
     ap.add_argument("--ref-label", default="お手本")
@@ -48,7 +47,7 @@ def main() -> None:
     if (args.ref is None) != (args.ref_contact is None):
         ap.error("--ref と --ref-contact は、両方付けてください")
     ref = args.ref and Reference(args.ref, args.ref_contact, args.ref_label, args.ref_lens)
-    res = build(args.lesson, args.name, ref, args.clips, args.label)
+    res = build(args.lesson, args.name, ref, args.label)
     print(f"✅ web/data/compare/{args.name}/  {res['title']} {len(res['mine']['clips'])}本" + (f" と {ref.label}" if ref else ""))
     for r in res["rows"]:
         show = lambda v: "—" if v is None else f"{v:.{r['digits']}f}"
