@@ -13,6 +13,7 @@ from __future__ import annotations
 import numpy as np
 
 from core import skeleton as S
+from core import surface
 
 UP_AXIS = 1       # y-up
 UP_SIGN = 1.0
@@ -306,3 +307,19 @@ def synth_batting(n=72, fps=24.0, stride_m=0.30):
     for w in (20, 21, 22, 23):
         J[:, w, 2] = -0.35 + prog * 1.2
     return J, lift, plant, contact, fps
+
+
+def skin(J, per=8, thick=0.03):
+    """骨のまわりに点を並べた、体の表面の代わり (F, n, 3)。"""
+    s = np.linspace(0, 1, per)[:, None]
+    ring = thick * np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0]])
+    return np.concatenate([J[:, None, p] * (1 - s) + J[:, None, c] * s + o for p, c in surface.BONES for o in ring], axis=1)
+
+
+def filmed(slope=0.0, shake=0.0, camera="side_right", **kw):
+    """6m 先で、その場で打つ1本。床は奥へ行くほど slope だけ下がり、奥行きが1コマごとに揺れる。(関節, 正解)"""
+    J, T = synth_stroke(camera=camera, **kw)
+    c, s = np.array([1, slope]) / np.hypot(1, slope)
+    J = J @ np.array([[1, 0, 0], [0, c, s], [0, -s, c]]).T
+    J = J - J[0, S.PELVIS] + [0, 0, 6]
+    return J * (1 + np.random.default_rng(0).normal(0, shake, (len(J), 1, 1))), T

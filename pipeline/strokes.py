@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 
 from core.audio import extract_samples
-from pipeline.files import write_json
+from pipeline.files import digest, write_json
 from pipeline.people import ANKLES, IX, POSE_HZ, WRISTS, follow, read_poses
 from pipeline.video import LENS_MM, ffmpeg
 
@@ -38,6 +38,7 @@ MIN_ARM = 9.0           # 腕の速さ [胴の長さ/秒]。構え直しは 5 �
 NEAR_S = 0.15           # 音と腕の山が、これ以内なら同じ動作とみなす
 MIN_GAP_S = 1.0         # 1人が続けて打てる最短の間隔。球の弾む音と打球を二重に拾わないため
 SPAN = {None: (1.2, 0.6), "overhead": (2.4, 1.0)}   # 打点の前後に切り出す秒数。サーブは構えから入れる
+MAX_FPS = 60            # 切り出すときの上限。計測でもここまでならすので、240fps のまま復元しても、時間と費用が増えるだけ
 TORSO_M = 0.5           # 肩から腰まで。距離の見積もりに使う
 # レンズの焦点距離 / 画面の長辺。手元のラリー動画の2つの場面で、コートの線の寸法から逆算した（0.66 と 0.65）。
 # 打った人までの距離も18本で比べ、見積もりのばらつきは9%だった。標準（1倍）レンズの値とみている。
@@ -183,11 +184,29 @@ def strokes(t: np.ndarray, P: np.ndarray, sound: tuple[np.ndarray, np.ndarray], 
     return sorted(taken, key=lambda c: c["contact"])
 
 
-def extract(video: Path, c: dict, out: Path) -> None:
-    """1本の動画にする。音も残す（後で打点を確かめられるように）。4K は長辺 1920 に縮める。"""
+def window(t: np.ndarray, P: np.ndarray, c: dict, width: float, height: float) -> list[float]:
+    """小さく見せるときに写す正方形 [左, 上, 幅, 高さ]（画面に対する割合）。引いてから振り終わるまで、体が入るように。"""
+    centre, size = torso(P)
+    m = (t >= c["start"]) & (t <= c["end"]) & np.isfinite(centre[:, 0])
+    s, (x0, y0), (x1, y1) = np.nanmedian(size[m]), centre[m].min(0), centre[m].max(0)
+    side = min(max(4.6 * s, x1 - x0 + 3.4 * s), width, height)
+    left, top = np.clip([(x0 + x1 - side) / 2, (y0 + y1) / 2 - 0.45 * side], 0, [width - side, height - side])
+    return [float(v) for v in (left / width, top / height, side / width, side / height)]
+
+
+def preview(clip: Path, c: dict, out: Path, side: int = 240) -> None:
+    """切り出した1本を、体のまわりだけの小さな動画にする。一覧で並べて動かす。"""
+    x, y, w, h = c["window"]
+    ffmpeg("-i", str(clip), "-an", "-vf", f"crop=iw*{w}:ih*{h}:iw*{x}:ih*{y},scale={side}:{side},fps=30", "-c:v", "libx264",
+           "-preset", "veryfast", "-crf", "27", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out))
+
+
+def extract(video: Path, c: dict, out: Path, every: int = 1) -> None:
+    """1本の動画にする。音も残す（後で打点を確かめられるように）。4K は長辺 1920 に縮め、every コマに1枚だけ使う。"""
     ffmpeg("-ss", f"{max(c['start'] - 0.002, 0):.4f}", "-i", str(video), "-t", f"{c['end'] - c['start']:.3f}",
            "-map", "0:v:0", "-map", "0:a:0",
-           "-vf", "scale=w='if(gt(iw,ih),min(iw,1920),-2)':h='if(gt(iw,ih),-2,min(ih,1920))'",
+           "-vf", (f"select='not(mod(n,{every}))'," if every > 1 else "")
+           + "scale=w='if(gt(iw,ih),min(iw,1920),-2)':h='if(gt(iw,ih),-2,min(ih,1920))'",
            "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", "-c:a", "aac",
            str(out / c["clip"]))
 
@@ -225,9 +244,14 @@ def sheet(video: Path, found: list[dict], t: np.ndarray, P: np.ndarray, out: Pat
     img.save(out, quality=88)
 
 
+def mark_of(video: Path) -> str:
+    """元の動画の印。どの動画から切り出した打球かを、記録に残す（records.add_clips）。"""
+    return digest(video)[:12]
+
+
 def cut(video: Path, out: Path, view: str, hand: str, lens: float = LENS_MM,
-        min_sound: float = MIN_SOUND, min_arm: float = MIN_ARM) -> dict:
-    """打球を1本ずつの動画にし、一覧（sheet.jpg）と strokes.json を out に書く。返すのは strokes.json の中身。"""
+        min_sound: float = MIN_SOUND, min_arm: float = MIN_ARM, overview: bool = True) -> dict:
+    """打球を1本ずつの動画にし、strokes.json と、overview なら一覧の画像（sheet.jpg）も out に書く。返すのは strokes.json の中身。"""
     if not video.is_file():
         raise SystemExit(f"動画がありません: {video}")
     if out.exists() and any(out.iterdir()):
@@ -242,7 +266,8 @@ def cut(video: Path, out: Path, view: str, hand: str, lens: float = LENS_MM,
     t, P = np.array([f["t"] for f in data["frames"]]), follow(data["frames"])
     found = strokes(t, P, sound, data["width"], data["height"], view, hand, min_sound, min_arm)
     if not found:
-        raise SystemExit("打球が見つかりませんでした。--min-sound と --min-arm を下げて試してください")
+        raise SystemExit("打球が見つかりませんでした。撮りたい人が一番大きく、足まで写っていますか。打球音は入っていますか。"
+                         "音と腕の速さの下限を下げると、見つかることもあります")
 
     out.mkdir(parents=True, exist_ok=True)
     for n, c in enumerate(found, 1):
@@ -252,10 +277,13 @@ def cut(video: Path, out: Path, view: str, hand: str, lens: float = LENS_MM,
         c["end"] = min(float(t[-1]), c["contact"] + after)
         c["no"], c["contact_in_clip"] = n, c["contact"] - c["start"]
         c["clip"] = None if c["problem"] else f"{n:02d}_{c['kind'] or 'unknown'}.mp4"
+        c["window"] = c["clip"] and [round(v, 4) for v in window(t, P, c, data["width"], data["height"])]
+    every = max(1, round(data["fps"] / MAX_FPS))
     with ThreadPoolExecutor(4) as pool:
-        list(pool.map(lambda c: extract(video, c, out), (c for c in found if c["clip"])))
-        sheet(video, found, t, P, out / "sheet.jpg", pool)
-    res = {"video": video.name, "view": view, "hand": hand, "fps": round(data["fps"]), "lens_mm": lens,
+        list(pool.map(lambda c: extract(video, c, out, every), (c for c in found if c["clip"])))
+        if overview:
+            sheet(video, found, t, P, out / "sheet.jpg", pool)
+    res = {"video": video.name, "mark": mark_of(video), "view": view, "hand": hand, "fps": round(data["fps"] / every), "lens_mm": lens,
            "strokes": [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in c.items()} for c in found]}
     write_json(out / "strokes.json", res, indent=1)
     return res

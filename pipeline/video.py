@@ -1,9 +1,12 @@
 """動画ファイルの情報を読む・切る・縮める。"""
 from __future__ import annotations
 
+import mmap
+import re
 import shutil
 import struct
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
 #: スマホの1倍レンズの焦点距離 [mm、35mm 判換算]。3D復元に教える。別々のラリー動画2本で、コートの線から逆算しても
@@ -40,7 +43,13 @@ def _walk(data: bytes, start: int, end: int, out: list):
 
 def video_info(path: str) -> dict | None:
     """映像トラックの fps・フレーム数・尺・解像度（再生したときの縦横）を返す。"""
-    data = Path(path).read_bytes()
+    if not Path(path).stat().st_size:
+        return None
+    with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:     # 長い動画を丸ごと記憶に載せない
+        return _video_track(data)
+
+
+def _video_track(data) -> dict | None:
     leaves: list = []
     _walk(data, 0, len(data), leaves)
 
@@ -77,6 +86,33 @@ def video_info(path: str) -> dict | None:
     best["seconds"] = best["ticks"] / best["timescale"]
     best["fps"] = best["frames"] / best["seconds"]
     return best
+
+
+def describe(path: Path) -> dict | None:
+    """受け取った動画の素性。`video_info` に、音の有無（sound）と撮った日（taken。無ければ None）を足す。読めない動画なら None。"""
+    import imageio_ffmpeg
+    try:
+        info = video_info(str(path))
+    except (struct.error, IndexError):              # 途中で切れたファイルなど
+        info = None
+    if not info:
+        return None
+    said = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-i", str(path)],
+                          capture_output=True, text=True, errors="replace").stderr
+    return {**{k: info[k] for k in ("width", "height", "seconds", "fps")}, "sound": " Audio: " in said, "taken": _taken(said)}
+
+
+def _taken(said: str) -> str | None:
+    """撮った日 `YYYY-MM-DD`。iPhone が書く撮影日時を優先する。もう1つの creation_time は、書き出し直した日時のことがある。"""
+    for key in (r"com\.apple\.quicktime\.creationdate", "creation_time"):
+        m = re.search(key + r"\s*:\s*(\S+)", said)
+        try:
+            at = datetime.fromisoformat(m[1]) if m else None
+        except ValueError:
+            at = None
+        if at and at.year > 2000:                   # 日時の無い動画には、1904年などと書いてある
+            return (at if key.startswith("com") else at.astimezone()).date().isoformat()
+    return None
 
 
 def ffmpeg(*args: str) -> bytes:

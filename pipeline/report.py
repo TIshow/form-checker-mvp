@@ -10,7 +10,7 @@ import domains
 from analysis import lesson_coach, progress
 from core.skeleton import SIDED
 from domains.base import short
-from pipeline.files import LESSONS, PAGES
+from pipeline.files import LESSONS, PAGES, write_json
 from pipeline.reconstruction import steady
 from pipeline.records import folder_of, load, previous, recorded
 
@@ -22,20 +22,27 @@ def read_json(path: Path, how: str) -> dict:
         raise SystemExit(f"{path} がありません。{how}") from None
 
 
-def lesson_material(folder: str, name: str | None, about: str) -> tuple[lesson_coach.Material, list[Path]]:
-    """(材料, 書き込む場所)。name は、お手本と並べたデータの名前（web/data/compare/<name>）。"""
-    pair = read_json(PAGES / "compare" / name / "set.json", "先に tools/compare_lesson.py で作ってください") if name else None
+def up_to_date(pair: dict, ses: dict) -> bool:
+    """並べて見るページの数字が、いまの記録と同じか。"""
+    return lesson_coach.stamp(pair["rows"], "mine") == lesson_coach.stamp(progress.table(ses), "mine")
+
+
+def lesson_material(folder: str, name: str | None, about: str, store: Path = LESSONS,
+                    pages: Path = PAGES) -> tuple[lesson_coach.Material, list[Path]]:
+    """(材料, 書き込む場所)。name は、並べたデータの名前（web/data/compare/<name>）。"""
+    pair = read_json(pages / "compare" / name / "set.json", "先に tools/compare_lesson.py で作ってください") if name else None
     folder = pair["lesson"] if pair else folder.strip("/")
-    where = LESSONS / folder
+    where = Path(store) / folder
     ses = read_json(where / "session.json", "先に tools/lesson.py add で記録してください")
     rows = pair["rows"] if pair else progress.table(ses)
-    if pair and lesson_coach.stamp(rows, "mine") != lesson_coach.stamp(progress.table(ses), "mine"):
+    if pair and not up_to_date(pair, ses):
         raise SystemExit("記録の数字が、並べたデータより新しくなっています。tools/compare_lesson.py で作り直してください")
-    past = previous(ses["student"], ses["date"], ses["domain"], ses["view"])
+    past = previous(ses["student"], ses["date"], ses["domain"], ses["view"], store)
     evidence, papers = domains.evidence(ses["domain"])
-    m = lesson_coach.Material(ses, rows, evidence, papers, pair and pair["ref"]["label"],
+    ref = pair and pair["ref"]
+    m = lesson_coach.Material(ses, rows, evidence, papers, ref and ref["label"],
                               progress.compare(past, ses) if past else None, about)
-    return m, [where, *([PAGES / "compare" / name] if name else [])]
+    return m, [where, *([pages / "compare" / name] if name else [])]
 
 
 def written(folder: Path, ses: dict) -> dict | None:
@@ -50,7 +57,7 @@ def written(folder: Path, ses: dict) -> dict | None:
     if not lesson_coach.fits(c, progress.table(ses)):
         print(f"   ⚠️ {folder} のAIレポートは、いまの数字より前に書かれたものなので載せません")
         return None
-    return {k: v for k, v in c.items() if k not in ("compared", "reference")}
+    return lesson_coach.without_reference(c)
 
 
 def scenes(coach: dict, ses: dict, folder: Path) -> list[dict]:
@@ -99,3 +106,11 @@ def build_reports(student: str, before: str | None = None, after: str | None = N
                 "phase_labels": d.phase_labels, "before": side(a) if a else None, "after": side(b), **res}
 
     return [one(domain, view) for day, domain, view in all_ if day == after]
+
+
+def write_report(student: str, before: str | None = None, after: str | None = None, comment: str = "",
+                 store: Path = LESSONS, pages: Path = PAGES) -> list[dict]:
+    """レポートを作り直して、画面が読む場所（web/data/lessons/<生徒>/report.json）に置く。"""
+    reps = build_reports(student, before, after, comment, store)
+    write_json(pages / "lessons" / student / "report.json", {"reports": reps}, indent=1)
+    return reps

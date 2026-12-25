@@ -4,10 +4,10 @@
 """
 from __future__ import annotations
 
-import hashlib
 import importlib
 import logging
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -19,6 +19,7 @@ from core.combine import combine
 from core.filter import temporal_smooth, window_for
 from core.geometry import focal_px
 from core.surface import outline
+from pipeline.files import digest
 from pipeline.people import person_boxes
 from pipeline.video import video_info
 
@@ -62,8 +63,7 @@ def check_videos(videos: list[Path], fps: float) -> list[str]:
             raise SystemExit(f"{v} は {info['fps']:.0f}fps です。--fps {fps:g} では時間の指標が狂います")
         if info and info["fps"] < fps - 1:
             print(f"   {v.name}: 動画は {info['fps']:.0f}fps、撮影は {fps:g}fps（スロー撮影）として測ります")
-        with open(v, "rb") as f:
-            mark = hashlib.file_digest(f, "sha256").hexdigest()[:8]
+        mark = digest(v)[:8]
         if mark in marks:
             raise SystemExit(f"同じ動画が2回入っています: {videos[marks.index(mark)]} と {v}")
         marks.append(mark)
@@ -108,43 +108,58 @@ def box_for(video: Path, folder: Path, lens: float | None) -> list:
     return boxes.round(1).tolist()
 
 
-def reconstruct(videos: list[Path], out: Path, method: str, fps: float, lens: float | None = None) -> list[Path]:
+def reconstruct(videos: list[Path], out: Path, method: str, fps: float, lens: float | None = None,
+                tell: Callable[[Path, str, str], None] = lambda video, part, state: None) -> list[Path]:
     """動画を同時に復元し、関節列のパスを動画の順に返す。lens が None なら、手法の既定値（レンズが分からない映像）。
 
-    途中で失敗しても、同じコマンドをもう一度実行すれば、済んだ分は飛ばす。
+    途中で失敗しても、もう一度実行すれば、済んだ分は飛ばす。tell は進み具合を受け取る関数で、
+    (動画, BACKENDS の名前, "start" か "done" か "failed") を、いくつものスレッドから渡す。
     """
     marks, (parts, name) = check_videos(videos, fps), CHOICES[method]
     results = [out / folder_name(v, m, lens) / name for v, m in zip(videos, marks)]
     todo = [(v, r) for v, r in zip(videos, results) if not r.exists()]
     if len(todo) < len(videos):
         print(f"   {len(videos) - len(todo)}本は復元済みなので飛ばします")
+    for video, result in zip(videos, results):
+        if result.exists():
+            for part in parts:
+                tell(video, part, "done")
     for video, _ in todo:
         person_boxes(video)                         # 人が写っていない動画は、クラウドを起動する前に止める
     start, failed = time.monotonic(), []
 
-    def run(job: tuple[Path, Path]) -> None:
+    def run(job: tuple[Path, Path], send: Callable) -> None:
         video, result = job
         part = None
         try:
             for part in parts:
                 done = result.with_name(BACKENDS[part][1])
                 if not done.exists():
+                    tell(video, part, "start")
                     _save(send(part, video, box_for(video, done.parent, lens), lens), done)
                     print(f"   ✅ {video.name} {method_name(part)}（開始から {(time.monotonic() - start) / 60:.1f} 分）", flush=True)
+                tell(video, part, "done")
             if method == "both":
                 np.save(result, combine(np.load(result.with_name("gv_cam_joints.npy")),
                                         np.load(result.with_name("s3_joints.npy")), fps))
         except Exception as e:      # 1本の失敗で、ほかの本を捨てない
             print(f"   ❌ {video.name} {method_name(part)}: {type(e).__name__} {str(e)[:200]}", flush=True)
             failed.append(video.name)
+            tell(video, part, "failed")
 
     if todo:
         print(f"{len(todo)}本を同時に復元します（数分かかります）", flush=True)
-        with cloud(parts) as send, ThreadPoolExecutor(PARALLEL) as pool:
-            list(pool.map(run, todo))
+        with ThreadPoolExecutor(PARALLEL) as pool, cloud(parts) as send:
+            jobs = [pool.submit(run, job, send) for job in todo]
+            try:
+                for job in jobs:
+                    job.result()
+            except BaseException:           # 途中で止められた。順番待ちを捨てて、先にクラウドを閉じる。動いている分は、そこで終わる
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
     if failed:
         raise SystemExit(f"{len(failed)}本の復元に失敗したので、まだ何も記録していません（{'、'.join(sorted(failed))}）。"
-                         "同じコマンドをもう一度実行すると、失敗した分だけやり直します")
+                         "もう一度実行すると、失敗した分だけやり直します")
     return results
 
 

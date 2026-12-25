@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
@@ -23,12 +24,16 @@ from pipeline.video import LENS_MM, video_info
 
 #: --clips から使う本数の上限。打ち方ごと
 LIMIT = 10
+#: ラリーの動画から記録する打ち方
+STROKES = ("tennis_forehand", "tennis_backhand")
+#: 1つの記録の中で揃える撮り方と、その呼び名。違うものを混ぜると、数字の違いがフォームの違いに見える
+ALIKE = {"fps": "撮影フレームレート", "method": "3D復元の手法", "lens_mm": "レンズ"}
 
 
 def safe(name: str) -> str:
     """生徒の記号。フォルダの名前になるので、ほかの場所を指せないようにする。"""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", name):
-        raise SystemExit(f"--student は半角英数字と - _ だけにしてください: {name!r}")
+        raise SystemExit(f"生徒の記号は、半角英数字と - _ だけにしてください: {name!r}")
     return name
 
 
@@ -52,12 +57,31 @@ def folder_of(student: str, day: str, domain: str, view: str, store: Path = LESS
     return Path(store) / safe(student) / date.fromisoformat(day).isoformat() / f"{domain}-{view}"
 
 
+def _rest(folder: Path, gone: Callable[[dict], bool] = lambda s: False) -> dict | None:
+    """いまの記録から、gone にあてはまる打球を除いたもの。1本も残らなければ None。"""
+    try:
+        ses = json.loads((folder / "session.json").read_text())
+    except FileNotFoundError:
+        return None
+    ses["swings"] = [s for s in ses["swings"] if not gone(s)]
+    return ses if ses["swings"] else None
+
+
+def _same_way(ses: dict | None, head: dict) -> None:
+    """いまの記録に足してよいか。撮り方が違えば止める。"""
+    odd = [f"{ALIKE.get(k, k)}が {ses.get(k)} と {v}" for k, v in head.items() if ses and ses.get(k) != v]
+    if odd:
+        raise SystemExit(f"{head['date']} の{short(domains.get(head['domain']).label)}の記録とは撮り方が違うので、"
+                         f"1つにまとめられません（{'、'.join(odd)}）")
+
+
 def add(student: str, day: str, view: str, fps: float, joints: list[Path], domain: str,
         focus: str | None = None, store: Path = LESSONS, known: list[dict] | None = None,
-        redo: bool = False, lens: float | None = None) -> dict:
+        redo: bool = False, lens: float | None = None, came: list[dict] | None = None) -> dict:
     """関節列を1回ぶんの記録として保存する。同じ日に足すと、続きとして加わる。
 
-    known は1本ごとの、音などで分かっている局面（`analysis.analyze_json`）。
+    known は1本ごとの、音などで分かっている局面（`analysis.analyze_json`）。came は1本ごとの出どころで、
+    clip が切り出した1本の動画、video が元の動画の印（`add_clips`）。
     redo なら、その日の同じ競技・同じ向きの記録を捨てて作り直す（復元の結果は残る）。
     """
     kinds = {progress.kind_of_file(j) for j in joints}
@@ -67,11 +91,8 @@ def add(student: str, day: str, view: str, fps: float, joints: list[Path], domai
     check(domain, view, focus, method)
     d = folder_of(student, day, domain, view, store)
     head = {"student": student, "date": day, "domain": domain, "view": view, "fps": fps, "method": method, "lens_mm": lens}
-    path = d / "session.json"
-    ses = json.loads(path.read_text()) if path.exists() and not redo else {**head, "focus": None, "swings": []}
-    clash = [k for k, v in head.items() if ses.get(k) != v]
-    if clash:
-        raise SystemExit(f"{path} と条件が違います: {', '.join(clash)}")
+    ses = (not redo and _rest(d)) or {**head, "focus": None, "swings": []}
+    _same_way(ses, head)
     if focus:
         ses["focus"] = focus
     # 同じスイングを2回数えると、ばらつきが小さく見えて「変わった」と言いすぎる
@@ -81,22 +102,33 @@ def add(student: str, day: str, view: str, fps: float, joints: list[Path], domai
             raise SystemExit(f"{src} は記録済みです。同じ動作を2回は数えられません（作り直すときは --redo）")
         seen.append(J)
     if redo:
-        _forget(d)
+        forget(d)
     d.mkdir(parents=True, exist_ok=True)
+    number = 1 + max((int(Path(s["file"]).stem.split("_")[1]) for s in ses["swings"]), default=0)
     for i, (src, J) in enumerate(zip(joints, new)):
         extra = {"known": known[i]} if known else {}
         m = analysis.analyze_json(steady(J, fps, head["method"]), fps, domain, **extra)["metrics"]
-        name = f"swing_{len(ses['swings']) + 1:02d}.npy"
+        name = f"swing_{number + i:02d}.npy"
         np.save(d / name, J)
-        ses["swings"].append({"file": name, "source": str(src), **extra, "metrics": m})
-    write_json(path, ses, indent=1)
+        ses["swings"].append({"file": name, "source": str(src), **(came[i] if came else {}), **extra, "metrics": m})
+    write_json(d / "session.json", ses, indent=1)
     return ses
 
 
-def _forget(folder: Path) -> None:
-    """記録を捨てる。AIレポート（coach.json）は残す。数字が変わっていれば、載せるときに外れる（`written`）。"""
-    for old in [*folder.glob("swing_*.npy"), folder / "session.json"]:
-        old.unlink(missing_ok=True)
+def forget(folder: Path, gone: Callable[[dict], bool] = lambda s: True) -> None:
+    """記録のうち、gone にあてはまる打球を捨てる。
+
+    AIレポート（coach.json）は残す。数字が変わっていれば、載せるときに外れる（`report.written`）。
+    """
+    rest = _rest(folder, gone)
+    keep = {s["file"] for s in rest["swings"]} if rest else set()
+    for old in folder.glob("swing_*.npy"):
+        if old.name not in keep:
+            old.unlink()
+    if rest:
+        write_json(folder / "session.json", rest, indent=1)
+    else:
+        (folder / "session.json").unlink(missing_ok=True)
 
 
 def recorded(student: str, store: Path = LESSONS) -> list[tuple[str, str, str]]:
@@ -104,6 +136,12 @@ def recorded(student: str, store: Path = LESSONS) -> list[tuple[str, str, str]]:
     found = [(p.parents[1].name, *p.parent.name.split("-")) for p in
              (Path(store) / safe(student)).glob("*/*/session.json")]
     return sorted(found, key=lambda r: (r[0], domains.names().index(r[1]), r[2]))
+
+
+def made_from(mark: str, store: Path = LESSONS) -> list[tuple[str, str]]:
+    """この動画（`strokes.mark_of`）の打球を記録してある (生徒, 日付)。"""
+    return sorted({(p.parents[2].name, p.parents[1].name) for p in Path(store).glob("*/*/*/session.json")
+                   if any(s.get("video") == mark for s in json.loads(p.read_text())["swings"])})
 
 
 def load(student: str, day: str, domain: str, view: str, store: Path = LESSONS) -> dict:
@@ -142,37 +180,52 @@ def same_person(result: Path, clip: Path, c: dict, fps: float) -> bool:
 
 
 def add_clips(student: str, day: str, clips: Path, method: str, drop: set[int] = frozenset(), limit: int = LIMIT,
-              focus: str | None = None, store: Path = LESSONS, redo: bool = False) -> list[dict]:
-    """`tools/find_strokes.py` の切り出しを復元し、フォアとバックに分けて記録する。"""
+              focus: str | None = None, store: Path = LESSONS, redo: bool = False,
+              say: Callable[[str], None] = lambda text: print(f"   ⚠️ {text}"),
+              tell: Callable = lambda video, part, state: None) -> list[dict]:
+    """切り出した打球（`strokes.cut`）を復元し、フォアとバックに分けて記録する。
+
+    redo なら、同じ動画から前に記録した打球を、今回選んだものに入れ替える。ほかの動画の打球は残る。
+    say には、外した打球などの知らせを1つずつ渡す。tell は `reconstruction.reconstruct` と同じ。
+    """
     try:
         cut = json.loads((clips / "strokes.json").read_text())
     except FileNotFoundError:
         raise SystemExit(f"{clips} に strokes.json がありません。先に tools/find_strokes.py で切り出してください") from None
-    names, called, lens = ("tennis_forehand", "tennis_backhand"), method_name(method), cut.get("lens_mm", LENS_MM)
-    for name in names:
+    called, lens, mark = method_name(method), cut.get("lens_mm", LENS_MM), cut.get("mark") or clips.name
+    again = lambda s: redo and s.get("video") == mark          # 同じ動画から、前に記録したもの
+    folders = {name: folder_of(student, day, name, cut["view"], store) for name in STROKES}
+    for name, folder in folders.items():
         check(name, cut["view"], focus, called)
+        _same_way(_rest(folder, again), {"date": day, "domain": name, "fps": cut["fps"], "method": called, "lens_mm": lens})
     chosen = pick(cut["strokes"], drop, limit)
     if not chosen:
         raise SystemExit("記録できるフォアハンドとバックハンドがありません")
     videos = [clips / c["clip"] for c in chosen]
-    results = reconstruct(videos, Path(store) / safe(student) / day / "recon", method, cut["fps"], lens)
+    results = reconstruct(videos, Path(store) / safe(student) / day / "recon", method, cut["fps"], lens, tell=tell)
     groups: dict[str, list] = {}
     for c, video, result in zip(chosen, videos, results):
         J = steady(np.load(result), cut["fps"], called)
         name = stroke_of(J, cut["hand"])            # 2D の目安ではなく、3D の動きで決める
         if not same_person(result, video, c, cut["fps"]):
-            print(f"   ⚠️ {c['no']}番は、別の人が復元されたので外しました")
+            say(f"{c['no']}番は、別の人が復元されたので外しました")
         elif name is None:
-            print(f"   ⚠️ {c['no']}番は、フォアかバックか分からないので外しました")
+            say(f"{c['no']}番は、フォアかバックか分からないので外しました")
         else:
             if name != f"tennis_{c['kind']}":
-                print(f"   {c['no']}番は{short(domains.get(name).label).split()[-1]}として記録します")
-            groups.setdefault(name, []).append((result, {"contact": c["contact_in_clip"]}))
+                say(f"{c['no']}番は、3Dの動きを見て{short(domains.get(name).label).split()[-1]}として記録しました")
+            groups.setdefault(name, []).append((result, {"contact": c["contact_in_clip"]}, {"clip": str(video.resolve()), "video": mark}))
+    if not groups:
+        raise SystemExit("選んだ打球は、どれも記録できませんでした。別の人が写っているか、振っていない動きの疑いがあります")
     if redo:
-        for name in names:
-            _forget(folder_of(student, day, name, cut["view"], store))
-    return [add(student, day, cut["view"], cut["fps"], [r for r, _ in groups[name]], name, focus, store,
-                [k for _, k in groups[name]], lens=lens) for name in names if name in groups]
+        for folder in folders.values():
+            forget(folder, again)
+    done = []
+    for name in STROKES:
+        if name in groups:
+            joints, known, came = map(list, zip(*groups[name]))
+            done.append(add(student, day, cut["view"], cut["fps"], joints, name, focus, store, known, lens=lens, came=came))
+    return done
 
 
 def add_videos(student: str, day: str, view: str, fps: float, videos: list[Path], domain: str, method: str,

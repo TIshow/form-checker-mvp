@@ -49,10 +49,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import domains  # noqa: E402
 from domains.base import short  # noqa: E402
-from pipeline.files import PAGES, write_json  # noqa: E402
 from pipeline.reconstruction import CHOICES  # noqa: E402
 from pipeline.records import LIMIT, add, add_clips, add_videos, views_of  # noqa: E402
-from pipeline.report import build_reports  # noqa: E402
+from pipeline.report import write_report  # noqa: E402
 from pipeline.video import LENS_MM  # noqa: E402
 
 
@@ -69,7 +68,7 @@ def main() -> None:
     p.add_argument("--focus", help="今日のテーマにする指標")
     p.add_argument("--method", choices=CHOICES, default="both", help="復元の手法。既定は両方（組み合わせる）")
     p.add_argument("--drop", default="", help="--clips のうち、使わない番号（例: 3,7）")
-    p.add_argument("--redo", action="store_true", help="その日の同じ打ち方・向きの記録を捨てて作り直す")
+    p.add_argument("--redo", action="store_true", help="記録し直す。--clips なら、同じ動画から前に記録した分を入れ替える。ほかは、その日の同じ打ち方・向きの記録を捨てて作り直す")
     p.add_argument("--limit", type=int, default=LIMIT, help=f"--clips から使う本数の上限。打ち方ごと（既定 {LIMIT}）")
     p.add_argument("--domain", default="tennis_serve", choices=domains.names(), help="競技（既定はサーブ）")
     p.add_argument("--view", help="撮る向き。" + " ／ ".join(f"{n}: {views_of(n)}" for n in domains.names()))
@@ -104,11 +103,7 @@ def main() -> None:
                 print(f"   {ses['method']} では測れないので出しません: {'、'.join(d.metric_labels[k][0] for k in lost)}")
         return
 
-    reps = build_reports(args.student, args.before, args.after, args.comment)
-    dest = PAGES / "lessons" / args.student / "report.json"
-    write_json(dest, {"reports": reps}, indent=1)
-    print(f"✅ {dest}")
-    for rep in reps:
+    for rep in write_report(args.student, args.before, args.after, args.comment):
         print(f"■ {rep['domain_label']}（{rep['view']}から、{rep['after']['n']}本）")
         for why in rep["reasons"] + ([rep["note"]] if rep["note"] else []):
             print(f"   ⚠️ {why}")

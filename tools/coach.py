@@ -3,10 +3,10 @@
 
 ## レッスン（AIレポート。練習メニューまで出す）
 
-    # お手本と並べたページ（compare.html）と、生徒に渡すレポート（report.html）の両方に付ける
+    # 並べて見るページ（compare.html）と、生徒に渡すレポート（report.html）の両方に付ける。名前は、ページの ?set= の後ろ
     python tools/coach.py --compare forehand --about "初級者"
 
-    # お手本が無いとき。レポートだけに付ける
+    # 並べたページを作っていないとき。レポートだけに付ける
     python tools/coach.py --lesson s01/2026-12-03/tennis_forehand-side
 
     # レポートに出すには、このあとでもう一度作る
@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import domains  # noqa: E402
 from analysis import coach, lesson_coach  # noqa: E402
-from pipeline.files import PAGES  # noqa: E402
+from pipeline.files import PAGES, write_json  # noqa: E402
 from pipeline.report import lesson_material, read_json  # noqa: E402
 
 
@@ -59,7 +59,7 @@ def clip_input(name: str) -> coach.CoachInput:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     g = ap.add_mutually_exclusive_group(required=True)
-    g.add_argument("--compare", metavar="NAME", help="お手本と並べたデータ（tools/compare_lesson.py の --name）")
+    g.add_argument("--compare", metavar="NAME", help="並べて見るページの名前（?set= の後ろ）")
     g.add_argument("--lesson", metavar="FOLDER", help="記録の場所（lessons/ から下）")
     g.add_argument("--clip", metavar="NAME", help="web/data/<NAME>/clip.json")
     ap.add_argument("--about", default="", help="コーチから伝えておくこと（例: 初級者。低い球が苦手）。名前は書かない")
@@ -100,7 +100,7 @@ def main() -> None:
     except ValueError as e:                             # 答えが途中で切れた、確かめに通らない、など
         raise SystemExit(f"❌ {e}") from None
     for d in places:
-        (d / "coach.json").write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+        write_json(d / "coach.json", out, indent=2)
         print(f"✅ {d / 'coach.json'}")
     print(f"   {done}")
     if args.compare:

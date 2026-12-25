@@ -221,9 +221,14 @@ def stamp(rows: list[dict], who: str) -> str:
 
 
 def fits(report: dict, rows: list[dict]) -> bool:
-    """この文章が、いまの数字を見て書かれたものか。お手本の無い表なら、生徒の数字だけを見る。"""
-    who = ("mine", "ref") if any("ref" in r for r in rows) else ("mine",)
-    return all(report["numbers"].get(w) == stamp(rows, w) for w in who)
+    """この文章が、いまの数字を見て書かれたものか。文章か表のどちらかにお手本が無ければ、生徒の数字だけを見る。"""
+    who = [w for w in report["numbers"] if w == "mine" or any(w in r for r in rows)]
+    return all(report["numbers"][w] == stamp(rows, w) for w in who)
+
+
+def without_reference(report: dict) -> dict:
+    """お手本と並べた話を外す。"""
+    return {k: v for k, v in report.items() if k not in ("compared", "reference")}
 
 
 def finish(m: Material, answer: dict, by: str, via: str) -> dict:

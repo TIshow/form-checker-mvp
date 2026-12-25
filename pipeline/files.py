@@ -1,8 +1,10 @@
 """記録とページのデータの置き場所と、JSON の書き方。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -10,6 +12,16 @@ ROOT = Path(__file__).resolve().parents[1]
 LESSONS = ROOT / "lessons"
 #: 画面（web/）が読むデータ。動画が入るので、git に入れない
 PAGES = ROOT / "web" / "data"
+#: アップロードの画面から入れた動画と、切り出した打球。生徒の映像なので、git に入れない
+UPLOADS = ROOT / "uploads"
+#: レッスン以外の復元。お手本もここにある（`side_by_side.references`）
+OUTPUT = ROOT / "output"
+
+
+def digest(path: Path) -> str:
+    """ファイルの中身から作る印。1バイトでも違えば、別のものになる。"""
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def clean(obj) -> tuple[object, list[str]]:
@@ -34,8 +46,13 @@ def clean(obj) -> tuple[object, list[str]]:
 
 
 def write_json(path: Path, obj, indent: int | None = None) -> list[str]:
-    """画面が読める JSON を書き、数字が無くて null にした場所を返す。"""
+    """画面が読める JSON を書き、数字が無くて null にした場所を返す。
+
+    別名で書いてから入れ替えるので、書きかけを読まれることはない。
+    """
     tidy, found = clean(obj)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(tidy, ensure_ascii=False, allow_nan=False, indent=indent) + "\n", encoding="utf-8")
+    part = path.with_name(f".{path.name}.part")
+    part.write_text(json.dumps(tidy, ensure_ascii=False, allow_nan=False, indent=indent) + "\n", encoding="utf-8")
+    os.replace(part, path)
     return found

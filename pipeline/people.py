@@ -28,27 +28,36 @@ IX = {n: i for i, n in enumerate(JOINTS)}
 WRISTS, ANKLES = [IX["l_wrist"], IX["r_wrist"]], [IX["l_ankle"], IX["r_ankle"]]
 
 
+def _kept(video: Path) -> tuple[Path, Path, Path]:
+    """(姿勢を見るプログラムの元, 組み立てたもの, この動画の姿勢を取っておく場所)。"""
+    src, cache, st = Path(__file__).with_name("pose2d.swift"), Path.home() / ".cache" / "form-analyzer", video.stat()
+    version = hashlib.sha256(src.read_bytes()).hexdigest()[:8]
+    key = hashlib.sha256(f"{video.resolve()}|{st.st_size}|{st.st_mtime_ns}|{version}".encode()).hexdigest()[:16]
+    return src, cache / f"pose2d-{version}", cache / f"{key}.json"
+
+
 def read_poses(video: Path) -> dict:
     """動画の人の2D姿勢。同じ動画なら2回目からは保存したものを使う。"""
-    src = Path(__file__).with_name("pose2d.swift")
-    cache = Path.home() / ".cache" / "form-analyzer"
-    cache.mkdir(parents=True, exist_ok=True)
-    version = hashlib.sha256(src.read_bytes()).hexdigest()[:8]
-    exe = cache / f"pose2d-{version}"
+    src, exe, out = _kept(video)
+    exe.parent.mkdir(parents=True, exist_ok=True)
     if not exe.exists():
         if sys.platform != "darwin":
             raise SystemExit("人の検出に macOS の Vision を使っているので、Mac で実行してください")
         subprocess.run(["swiftc", "-O", "-swift-version", "5", "-suppress-warnings", str(src), "-o", str(exe)],
                        check=True)
-    st = video.stat()
-    key = hashlib.sha256(f"{video.resolve()}|{st.st_size}|{st.st_mtime_ns}|{version}".encode()).hexdigest()[:16]
-    out = cache / f"{key}.json"
     if not out.exists():
         with tempfile.TemporaryDirectory() as tmp:
             part = Path(tmp) / "pose.json"
             subprocess.run([str(exe), str(video), f"{POSE_HZ:g}", str(part)], check=True)
             out.write_bytes(part.read_bytes())
     return json.loads(out.read_text())
+
+
+def discard(video: Path) -> None:
+    """動画を消す。取っておいた姿勢も一緒に。"""
+    if video.exists():
+        _kept(video)[2].unlink(missing_ok=True)
+        video.unlink()
 
 
 def follow(frames: list, wait: float = 0.0) -> np.ndarray:
@@ -85,7 +94,7 @@ def person_boxes(video: Path) -> np.ndarray:
     t, P = np.array([f["t"] for f in data["frames"]]), follow(data["frames"], wait=0.5)
     seen = np.isfinite(P[..., 0])
     if seen.any(axis=1).mean() < 0.5:
-        raise SystemExit(f"{video} に人がはっきり写っていません")
+        raise SystemExit(f"{video.name} に人がはっきり写っていません")
     at = np.arange(info["frames"]) / info["fps"]
     # 見えない関節は、前後のコマから埋める。足首だけ見えないコマで、枠が膝までに縮まないように
     Q = np.stack([np.stack([np.interp(at, t[ok], v[ok]) for v in p.T], 1)

@@ -45,7 +45,8 @@
   #picker span { position:absolute; left:0; right:0; bottom:0; padding:8px 0 1px; font-size:12px; text-align:center; color:#fff;
                  background:linear-gradient(#0000, #000c); }
   #picker button:hover img { opacity:.85; }
-  #picker button[aria-pressed=true] { outline:3px solid var(--mine); outline-offset:-1px; } #picker button[aria-pressed=true] img { opacity:1; }
+  #picker button[aria-pressed=true] { outline:3px solid var(--mine); outline-offset:-1px; } #picker button:is([aria-pressed=true], .beside) img { opacity:1; }
+  #picker button.beside { outline:3px solid var(--ref); outline-offset:-1px; }
   .tools { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
   #pens { margin-top:10px; }
   .ink { width:36px; padding:0; justify-content:center; } .ink i { width:18px; height:18px; border-radius:50%; }
@@ -115,20 +116,21 @@
   .row { display:grid; grid-template-columns:minmax(210px, 1.15fr) minmax(180px, 1.7fr) 78px 68px 78px; gap:4px 18px; align-items:center; padding:8px 0; border-top:1px solid var(--line); line-height:1.55; }
   .few { max-width:760px; } .few .row { grid-template-columns:minmax(0, 1fr) 90px 90px; } .row .range { font-size:14px; color:var(--soft); }
   .row.head { border:0; padding:0; color:var(--mute); font-size:13px; }
-  .row .val { text-align:right; font-variant-numeric:tabular-nums; font-size:17px; white-space:nowrap; } .row .val small { font-size:12px; color:var(--mute); margin-left:2px; }
+  .row [data-slot] { text-align:right; } .row .val { text-align:right; font-variant-numeric:tabular-nums; font-size:17px; white-space:nowrap; } .row .val small { font-size:12px; color:var(--mute); margin-left:2px; }
   .row.head .val { font-size:13px; color:var(--mute); }
   .strip { position:relative; height:32px; margin:0 14px; } .strip::before { content:""; position:absolute; left:-14px; right:-14px; top:15px; height:2px; background:var(--line); border-radius:1px; }
   .strip > * { position:absolute; top:50%; padding:0; min-height:0; width:28px; height:28px; margin:-14px 0 0 -14px; background:none; display:grid; place-items:center; }
   .strip button:hover { background:none; z-index:4; } .strip button[aria-pressed=true] { background:none; z-index:3; }
   .strip .dot { box-shadow:0 0 0 2px var(--card); } .strip .gem { box-shadow:0 0 0 2px var(--card); }
   .strip button[aria-pressed=true] .dot { width:16px; height:16px; box-shadow:0 0 0 2px var(--card), 0 0 0 4px var(--ink); }
+  .strip button.beside .dot, .dot.beside { box-shadow:0 0 0 2px var(--card), 0 0 0 4px var(--ref); } #ring .dot { margin:0 4px; }
   .strip [data-tip]:hover::after, .strip [data-tip]:focus-visible::after { content:attr(data-tip); position:absolute; bottom:26px; white-space:nowrap; padding:3px 9px; border-radius:6px; background:var(--ink); color:var(--bg); font-size:13px; z-index:6; }
   .split { display:grid; grid-template-columns:minmax(240px, 330px) minmax(0, 1fr); gap:12px 40px; align-items:start; } .split .rows:first-child { grid-column:1 / -1; }
   .map { margin:0; } .map svg { display:block; width:100%; height:auto; overflow:visible; } .map figcaption { color:var(--mute); font-size:13px; text-align:center; }
   .map text { fill:var(--ink); font-size:7.6px; font-weight:700; paint-order:stroke; stroke:var(--card); stroke-width:2px; stroke-linejoin:round; } .map .tick { fill:var(--mute); font-weight:400; font-size:7px; }
   .map .grid { stroke:var(--line); stroke-width:.7; } .map .dash { stroke-dasharray:2.5 2.5; stroke:var(--mute); } .map .floor { stroke:var(--mute); stroke-width:1; }
   .map .stick { stroke:#5d6b64; stroke-width:3.2; stroke-linecap:round; fill:none; } .map .ptmark { fill:var(--mine); stroke:var(--card); stroke-width:1.2; } .map .gemmark { fill:var(--ref); stroke:var(--card); stroke-width:1.2; }
-  .map .pt { cursor:pointer; outline:none; } .map .pt[aria-pressed=true] .ptmark, .map .pt:focus-visible .ptmark { stroke:var(--ink); stroke-width:1.8; } .map .pt:hover .ptmark { r:5.2; }
+  .map .pt { cursor:pointer; outline:none; } .map .pt[aria-pressed=true] .ptmark, .map .pt:focus-visible .ptmark { stroke:var(--ink); stroke-width:1.8; } .map .pt:hover .ptmark { r:5.2; } .map .pt.beside .ptmark { stroke:var(--ref); stroke-width:2; }
   details { margin-top:14px; } summary { cursor:pointer; color:var(--soft); font-size:14px; }
   .scroll { overflow-x:auto; } table { border-collapse:collapse; margin-top:10px; font-size:14px; font-variant-numeric:tabular-nums; min-width:640px; width:100%; }
   th, td { padding:7px 10px 7px 0; text-align:right; border-bottom:1px solid var(--line); white-space:nowrap; } th:first-child { text-align:left; } thead th { color:var(--mute); font-weight:500; }
@@ -142,7 +144,7 @@
     .bar.top { display:contents; } #tools { order:4; margin-top:12px; } #pens { order:5; } #picker { margin:-3px; }
     .over text { font-size:12px; } .over .bone { stroke-width:1.5; }
     .bar { gap:8px; } button, select { font-size:13px; } #coach .two { grid-template-columns:1fr; } #coach .lead { font-size:16px; } #coach .main h4 { font-size:19px; }
-    .row { grid-template-columns:1fr auto auto; gap:0 16px; } .row .range { display:none; } .row .strip { grid-column:1 / -1; grid-row:2; } .rows:not(.few) .row.head span:nth-child(2) { display:none; } .row .val { min-width:62px; }
+    .row { grid-template-columns:1fr auto auto; gap:0 16px; } .row .range { display:none; } .row .strip { grid-column:1 / -1; grid-row:2; } .rows:not(.few) .row.head span:nth-child(2) { display:none; } .row [data-slot], .row [data-head] { min-width:62px; }
   }
   @media (prefers-reduced-motion:no-preference) { button, #picker img { transition:background .12s, opacity .12s; } }
 </style>
@@ -155,6 +157,7 @@
     <div class="bar top">
       <div id="picker" role="group" aria-label="見る1本を選ぶ"></div>
       <div class="tools" id="tools">
+        <label class="small">右に並べる <select id="beside"></select></label>
         <div class="seg" id="modes" role="group" aria-label="並べるもの"></div>
         <div class="seg" id="views" role="group" aria-label="3Dを見る向き"></div>
         <button id="bones" aria-pressed="false"><svg class="ic"><circle cx="9" cy="3.5" r="1.8"/><path d="M9 5.5v5M4 7.5h10M9 10.5l-3 5M9 10.5l3 5"/></svg>骨格を重ねる</button>

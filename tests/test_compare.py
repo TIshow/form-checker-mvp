@@ -12,26 +12,11 @@ from core import surface
 from core.feet import pin_feet_by_video, still_feet
 from core.geometry import focal_px
 from pipeline import side_by_side as C
-from tests.synth import synth_stroke
+from tests.synth import filmed as _filmed
+from tests.synth import skin as _skin
 from tools import unslow
 
 FPS = 60.0
-
-
-def _skin(J, per=8, thick=0.03):
-    """骨のまわりに点を並べた、体の表面の代わり (F, n, 3)。"""
-    s = np.linspace(0, 1, per)[:, None]
-    ring = thick * np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0]])
-    return np.concatenate([J[:, None, p] * (1 - s) + J[:, None, c] * s + o for p, c in surface.BONES for o in ring], axis=1)
-
-
-def _filmed(slope=0.0, shake=0.0, camera="side_right", **kw):
-    """6m 先で、その場で打つ1本。床は奥へ行くほど slope だけ下がり、奥行きが1コマごとに揺れる。(関節, 正解)"""
-    J, T = synth_stroke(camera=camera, **kw)
-    c, s = np.array([1, slope]) / np.hypot(1, slope)
-    J = J @ np.array([[1, 0, 0], [0, c, s], [0, -s, c]]).T
-    J = J - J[0, S.PELVIS] + [0, 0, 6]
-    return J * (1 + np.random.default_rng(0).normal(0, shake, (len(J), 1, 1))), T
 
 
 # -- 体の表面を、見るための座標に置く -----------------------------------------------
@@ -223,15 +208,10 @@ def test_the_net_is_on_the_side_the_hand_swings_to(camera, net):
     clip, ph = _clip(camera)
     c, J = ph["contact"], clip["joints"]
     assert np.sign(J[c, S.R_WRIST, 0] - J[c, S.PELVIS, 0]) == net
-    ways = dict(C.viewpoints("side", [(J, ph)], True))
+    assert C.toward("side", J, ph, True) == net
+    ways = dict(C.viewpoints("side", net))
     assert ways["ネット側"] == [net, 0, 0] and ways["後ろ"] == [-net, 0, 0]
     assert next(iter(ways.values())) == [0, 0, 1]                       # 1つ目は、撮ったカメラから見た向き
-
-
-def test_a_reference_filmed_from_the_other_side_is_refused():
-    clips = [(c["joints"], ph) for c, ph in map(_clip, ("side_right", "side_left"))]
-    with pytest.raises(SystemExit, match="向きが逆"):
-        C.viewpoints("side", clips, True)
 
 
 @pytest.mark.parametrize("run", [0.0, 1.5, 3.0])
