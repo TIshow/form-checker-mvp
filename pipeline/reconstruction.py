@@ -20,7 +20,7 @@ from core.combine import combine
 from core.filter import temporal_smooth, window_for
 from core.geometry import focal_px
 from core.surface import outline, unpack
-from pipeline.files import digest
+from pipeline.files import digest, whole
 from pipeline.people import person_boxes
 from pipeline.video import video_info
 
@@ -73,12 +73,16 @@ def folder_name(video: Path, mark: str, lens: float | None) -> str:
 @contextmanager
 def cloud(parts: tuple[str, ...]):
     """Modal を1回だけ起動し、動画1本を1つの手法で復元して {ファイル名: 中身} を返す関数を渡す。"""
+    from modal.exception import AuthError, ConnectionError as Unreachable
     # Modal のクライアントが接続を閉じ忘れたという通知。1本ごとに出るが、結果には影響しない
     logging.getLogger("asyncio").addFilter(lambda r: "Unclosed connection" not in r.getMessage())
     mods = {p: importlib.import_module(f"backend.{BACKENDS[p][1]}") for p in parts}
     with ExitStack() as running:
         for mod in mods.values():
-            running.enter_context(mod.app.run())
+            try:
+                running.enter_context(mod.app.run())
+            except (AuthError, Unreachable) as e:
+                raise SystemExit("クラウド（Modal）につながりません。ネットの接続と、サインイン（README の「準備」）を確かめてください") from e
             print(f"   処理の記録: {mod.app.get_dashboard_url()}", flush=True)
         yield lambda part, video, inputs: mods[part].reconstruct.remote(video.read_bytes(), video.name, **inputs)
 
@@ -137,8 +141,8 @@ def reconstruct(videos: list[Path], out: Path, method: str, fps: float, lens: fl
                     print(f"   ✅ {video.name} {called}（開始から {(time.monotonic() - start) / 60:.1f} 分）", flush=True)
                 tell(video, part, "done")
             if method == "both":
-                with np.load(result.with_name("gv_pose.npz")) as pose:
-                    np.save(result, combine(place(**pose), np.load(result.with_name("s3_joints.npy")), fps))
+                with np.load(result.with_name("gv_pose.npz")) as pose, whole(result) as part_file:
+                    np.save(part_file, combine(place(**pose), np.load(result.with_name("s3_joints.npy")), fps))
         except Exception as e:      # 1本の失敗で、ほかの本を捨てない
             print(f"   ❌ {video.name} {called}: {type(e).__name__} {str(e)[:200]}", flush=True)
             failed.append(video.name)
@@ -162,10 +166,10 @@ def reconstruct(videos: list[Path], out: Path, method: str, fps: float, lens: fl
 
 def _save(files: dict, done: Path) -> None:
     """クラウドから届いたファイルを置く。「済み」の印になる done は、最後に書く。"""
-    done.parent.mkdir(parents=True, exist_ok=True)
     for file in sorted(files, key=lambda n: n == done.name):
         if not file.startswith("_"):
-            (done.parent / file).write_bytes(files[file])
+            with whole(done.parent / file) as part:
+                part.write_bytes(files[file])
     lost = int(files.get("_missing") or 0)
     if lost:
         print(f"   ⚠️ {done.parent.name}: {lost} コマで体を推定できず、前の値で埋めました", flush=True)

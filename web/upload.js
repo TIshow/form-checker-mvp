@@ -14,7 +14,7 @@ const STROKE = { forehand: "tennis_forehand", backhand: "tennis_backhand", overh
 const VIEW = { side: "横", front: "前", behind: "後ろ" };
 const TYPES = /\.(mov|mp4|m4v)$/i;
 const PART = { sam3d: "体の形", gvhmr: "姿勢" };             // 1本を、この順に2回復元する
-const DOLLARS = (c) => (c.kind === "overhead" ? 0.1 : 0.07);   // 1本あたり（README の実測）。サーブは、構えから切り出すので長い
+const DOLLARS = (c) => (c.kind === "overhead" ? 0.09 : 0.05);  // 1本あたり（README の実測）。サーブは、構えから切り出すので長い
 const ENOUGH = 5;                                           // 「変わったか」を判定するのに要る本数
 const NEW = "+";                                            // 「新しい生徒」。記号には使えない字
 
@@ -306,9 +306,13 @@ const busy = {
 };
 
 async function poll() {
-  const was = `${job.running} ${job.state}`;
-  try { job = await api(`uploads/${job.id}`); say(""); } catch (e) { say(e.message); }
-  if (`${job.running} ${job.state}` !== was) return render();
+  const was = job;
+  let trouble = "";
+  const now = await api(`uploads/${was.id}`).catch((e) => { trouble = e.message; return was; });
+  if (job !== was) return;                                  // 聞いている間に「やめる」が済んだ。この返事は古い
+  job = now;
+  say(trouble);
+  if (now.running !== was.running || now.state !== was.state) return render();
   busy.tidy();
   timer = setTimeout(poll, 1000);
 }

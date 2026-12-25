@@ -5,6 +5,8 @@ import hashlib
 import json
 import math
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +24,21 @@ def digest(path: Path) -> str:
     """ファイルの中身から作る印。1バイトでも違えば、別のものになる。"""
     with open(path, "rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+@contextmanager
+def whole(path: Path) -> Iterator[Path]:
+    """書き終わってから置く。受け取った別名に書くと、終わったところで path に入れ替わる。
+
+    どこで止められても、書きかけが path に残らない。「あるファイルは済んでいる」とみなす復元の結果などに使う。
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(f".{os.getpid()}-{path.name}")        # 名前の終わりは変えない。np.save が .npy を足してしまう
+    try:
+        yield part
+        os.replace(part, path)
+    finally:
+        part.unlink(missing_ok=True)
 
 
 def clean(obj) -> tuple[object, list[str]]:
@@ -46,13 +63,8 @@ def clean(obj) -> tuple[object, list[str]]:
 
 
 def write_json(path: Path, obj, indent: int | None = None) -> list[str]:
-    """画面が読める JSON を書き、数字が無くて null にした場所を返す。
-
-    別名で書いてから入れ替えるので、書きかけを読まれることはない。
-    """
+    """画面が読める JSON を書き、数字が無くて null にした場所を返す。書きかけを読まれることはない。"""
     tidy, found = clean(obj)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_name(f".{path.name}.part")
-    part.write_text(json.dumps(tidy, ensure_ascii=False, allow_nan=False, indent=indent) + "\n", encoding="utf-8")
-    os.replace(part, path)
+    with whole(path) as part:
+        part.write_text(json.dumps(tidy, ensure_ascii=False, allow_nan=False, indent=indent) + "\n", encoding="utf-8")
     return found

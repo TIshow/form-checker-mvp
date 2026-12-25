@@ -218,6 +218,11 @@ class Server(http.server.ThreadingHTTPServer):
     #: 同時に待たせておける接続の数。標準の5では、ページを開くときの一斉の読み込みを断ってしまい、写真が欠けたり、画面が出なかったりする
     request_queue_size = 128
 
+    def handle_error(self, request, client_address):
+        """返している途中で画面が閉じられたり、動画が別の場所から読み直されたりするのは、いつものこと。記録に残さない。"""
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
+
 
 class _Slice:
     """copyfile に渡す、指定バイト数だけ読める読み出し口。"""

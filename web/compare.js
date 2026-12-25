@@ -36,9 +36,12 @@ async function load(name) {
   const [faces, arm] = await Promise.all([get(base + "faces.bin", "arrayBuffer"), get(base + "arm.bin", "arrayBuffer")]);
   const clip = (c, more) => ({
     ...c, ...more, video: `${base}${c.id}.mp4`, thumb: `${base}${c.id}.jpg`,
-    async load() {
-      const [d, packed] = await Promise.all([get(`${base}${c.id}.json`), get(`${base}${c.id}.bin`, "blob")]);
-      Object.assign(this, { fps: d.fps, phases: d.phases, frames: d.joints.length, joints: d.joints, onVideo: d.on_video, points: await unpack(packed, arm.byteLength) });
+    /** 3Dを読む。何度呼んでも、読むのは1回。つながらなかったときだけ、次に呼ばれたときに読み直す */
+    load() {
+      return this.loading ??= (async () => {
+        const [d, packed] = await Promise.all([get(`${base}${c.id}.json`), get(`${base}${c.id}.bin`, "blob")]);
+        Object.assign(this, { fps: d.fps, phases: d.phases, frames: d.joints.length, joints: d.joints, onVideo: d.on_video, points: await unpack(packed, arm.byteLength) });
+      })().catch((e) => { this.loading = null; throw e; });
     },
   });
   const [way, words] = set.gap || [], { ref } = set, turned = [...set.mine.clips, ...(ref?.clips ?? [])].filter((c) => c.turned), wide = Math.max(...set.mine.clips.map((c) => c.video_w));
@@ -363,20 +366,26 @@ async function main() {
     layout(); tracks();
   }
   /** 枠 s の1本を替える。今見ている場面は、そのまま */
-  async function put(s, next) {
-    if (!next.frames) await next.load();
+  function put(s, next) {
     const f = follow(s.clip, next, s.f, keys);
     s.clip = next; s.f = inside(s, f);
   }
-  async function pick(i, key = null) {
+  let asked = 0;
+  /** next を読んでから、show で画面を替える。読んでいる間にほかの1本が選ばれたら、何もしない（最後に選んだものを出す） */
+  async function change(next, show) {
+    const turn = ++asked;
+    try { await next.load(); } catch { return turn === asked && $("now").replaceChildren(`${next.label}を読み込めませんでした。もう一度選んでください`); }
+    if (turn === asked) show();
+  }
+  const pick = (i, key = null) => change(mine.clips[i], () => {
     const next = mine.clips[i], now = mine.clip;
     if (next !== now) {
-      if (next === other?.clip) await put(other, now);           // 右にあった1本を選んだら、入れ替える
-      await put(mine, next);
+      if (next === other?.clip) put(other, now);                 // 右にあった1本を選んだら、入れ替える
+      put(mine, next);
       choose();
     }
     if (key) jump(key); else move(mine.f);
-  }
+  });
 
   // ---- 部品 ----
   function tracks() {
@@ -400,7 +409,7 @@ async function main() {
   $("apart").hidden = !other;
   $("beside").parentElement.hidden = !(other?.clips.length > 1);
   if (other) $("beside").innerHTML = other.clips.map((c, i) => `<option value="${i}">${esc(c.label)}</option>`).join("");
-  $("beside").onchange = async () => { await put(other, other.clips[$("beside").value]); choose(); move(mine.f); };
+  $("beside").onchange = () => { const next = other.clips[$("beside").value]; change(next, () => { put(other, next); choose(); move(mine.f); }); };
   $("modes").innerHTML = [["both", "映像と3D"], ["video", "映像"], ["body", "3D"]].map(([k, t]) => `<button data-mode="${k}">${t}</button>`).join("");
   $("views").innerHTML = set.viewpoints.map(([t], i) => `<button data-view="${i}">${esc(t)}${i ? "" : `（${set.ref?.clips[0].turned ? `${esc(set.mine.label)}の` : ""}撮影と同じ）`}</button>`).join("");
   $("phases").innerHTML = set.phases.map((p) => `<button data-key="${esc(p.key)}">${esc(p.label)}</button>`).join("");
@@ -480,7 +489,7 @@ async function main() {
   requestAnimationFrame(tick);
 
   // 残りの打球は、見ている間に読んでおく。選んだときにすぐ出る
-  for (const c of mine.clips) { if (!c.frames) await c.load(); mine.video.prepare(c); }
+  for (const c of mine.clips) await c.load().then(() => mine.video.prepare(c), () => {});       // 読めなければ、選んだときに読み直す
 }
 
 main().catch((e) => {

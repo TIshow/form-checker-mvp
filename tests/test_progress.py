@@ -1,6 +1,7 @@
 """前回との比較: 揺れを変化と呼ばないこと、比べてはいけない組を断ること。"""
 import io
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -12,7 +13,7 @@ from core import skeleton as S
 from core import surface
 from core.body import REST
 from pipeline import reconstruction, records, report
-from pipeline.files import write_json
+from pipeline.files import whole, write_json
 from pipeline.strokes import mark_of
 from tests.synth import synth_batting, synth_golf, synth_pitch, synth_serve, synth_standing, synth_stroke
 
@@ -389,6 +390,25 @@ def test_a_failed_video_is_the_only_one_redone(cloud, monkeypatch):
     cloud.calls.clear()
     assert len(cloud.run(cloud.videos, "both")) == 5
     assert cloud.calls == [("gvhmr", "serve_2.mp4")]                    # 済んでいる SAM 3D Body のほうは、やり直さない
+
+
+def test_a_result_cut_short_never_looks_finished(cloud, monkeypatch, tmp_path):
+    """「やめる」を押されると、書いている途中でも切られる。そのときに残ったものを、済んだものとして使わないこと。"""
+    path = tmp_path / "a/result.npy"
+    with whole(path) as part:
+        np.save(part, np.zeros(3))
+        assert not path.exists()                                        # 書いている間は、まだ無い
+    assert [p.name for p in path.parent.iterdir()] == ["result.npy"]
+    with pytest.raises(KeyboardInterrupt), whole(path) as part:
+        part.write_bytes(b"half")
+        raise KeyboardInterrupt
+    assert len(np.load(path)) == 3 and len(list(path.parent.iterdir())) == 1        # 前のものが、そのまま残る
+
+    placed, real = [], os.replace                                       # 復元の結果も、その書き方で置いていること
+    monkeypatch.setattr(os, "replace", lambda part, to: (placed.append(Path(to).name), real(part, to)))
+    monkeypatch.setattr(reconstruction, "combine", lambda gvhmr, sam3d, fps: sam3d)
+    cloud.run(cloud.videos[:1], "both")
+    assert placed == ["extra.bin", "s3_joints.npy", "extra.bin", "gv_pose.npz", "gs_joints.npy"]       # 「済み」の印は、いつも最後
 
 
 def test_results_that_do_not_line_up_are_not_recorded(cloud, monkeypatch):

@@ -8,12 +8,12 @@ import hashlib
 import json
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import numpy as np
 
 from core.geometry import steady_box
+from pipeline.files import whole
 from pipeline.video import video_info
 
 #: 姿勢を1秒に何回見るか
@@ -39,17 +39,14 @@ def _kept(video: Path) -> tuple[Path, Path, Path]:
 def read_poses(video: Path) -> dict:
     """動画の人の2D姿勢。同じ動画なら2回目からは保存したものを使う。"""
     src, exe, out = _kept(video)
-    exe.parent.mkdir(parents=True, exist_ok=True)
     if not exe.exists():
         if sys.platform != "darwin":
             raise SystemExit("人の検出に macOS の Vision を使っているので、Mac で実行してください")
-        subprocess.run(["swiftc", "-O", "-swift-version", "5", "-suppress-warnings", str(src), "-o", str(exe)],
-                       check=True)
+        with whole(exe) as part:
+            subprocess.run(["swiftc", "-O", "-swift-version", "5", "-suppress-warnings", str(src), "-o", str(part)], check=True)
     if not out.exists():
-        with tempfile.TemporaryDirectory() as tmp:
-            part = Path(tmp) / "pose.json"
+        with whole(out) as part:
             subprocess.run([str(exe), str(video), f"{POSE_HZ:g}", str(part)], check=True)
-            out.write_bytes(part.read_bytes())
     return json.loads(out.read_text())
 
 

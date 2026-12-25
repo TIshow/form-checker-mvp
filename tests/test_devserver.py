@@ -91,6 +91,17 @@ def test_no_file_is_refused_when_a_page_asks_for_many_at_once(ask):
     assert got == [404] * 120
 
 
+def test_a_screen_closed_half_way_is_not_reported_as_trouble(capsys):
+    server = Server(("127.0.0.1", 0), DevHandler, bind_and_activate=False)
+    server.server_close()
+    for error, reported in ((BrokenPipeError(), False), (ConnectionResetError(), False), (ValueError(), True)):
+        try:
+            raise error
+        except Exception:
+            server.handle_error(None, ("127.0.0.1", 1))
+        assert ("Traceback" in capsys.readouterr().err) == reported
+
+
 def test_a_video_can_be_sent_seen_and_removed(ask, film):
     code, job = ask("POST", "/api/uploads", film, X_Name=quote("練習 1.mp4"), Origin=ask.home)
     assert code == 200 and job["name"] == "練習 1.mp4" and job["state"] == "ready"
